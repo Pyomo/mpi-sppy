@@ -1501,6 +1501,48 @@ jobs:
           MPISPPY_CHECKOUT: ${{ github.workspace }}
         run: bash "$GITHUB_WORKSPACE/.github/workflows/run_mpi_progress_checks.sh"
 
+      # C coverage for the native worker, in one cell.  Built from the
+      # checkout rather than the sdist so that the .gcno files stay in
+      # build/ (a build from the sdist compiles in a temporary directory);
+      # the .gcda files are written there when each process exits.
+      - name: Install native progress worker built for C coverage
+        if: matrix.label == 'mpich'
+        timeout-minutes: 5
+        run: |
+          pip install gcovr
+          mkdir -p "$RUNNER_TEMP/coverage-wheels"
+          CC=mpicc CFLAGS=--coverage LDFLAGS=--coverage python -m pip wheel \
+            --no-deps --no-build-isolation --no-cache-dir \
+            -w "$RUNNER_TEMP/coverage-wheels" .
+          ls build/temp.*/mpisppy/_mpi_progress_worker.gcno
+          python -m pip install --force-reinstall --no-deps "$RUNNER_TEMP"/coverage-wheels/*.whl
+
+      - name: Check native MPI progress worker (C coverage build)
+        if: matrix.label == 'mpich'
+        timeout-minutes: 8
+        env:
+          MPISPPY_MPI_PROGRESS_THREAD: "1"
+          MPISPPY_CHECKOUT: ${{ github.workspace }}
+        run: bash "$GITHUB_WORKSPACE/.github/workflows/run_mpi_progress_checks.sh"
+
+      - name: C coverage report
+        if: ${{ !cancelled() && matrix.label == 'mpich' }}
+        run: |
+          gcovr --root . build \
+              --gcov-executable "$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcov" \
+              --filter 'mpisppy/_mpi_progress_worker\.c' \
+              --cobertura coverage-c.xml \
+              --txt -
+
+      # Not a coverage-* artifact; see the C++ one in aphfw-highs.
+      - name: Upload C coverage
+        if: ${{ !cancelled() && matrix.label == 'mpich' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: c-coverage
+          path: coverage-c.xml
+          if-no-files-found: ignore
+
       - name: Upload coverage data
         if: always()
         uses: actions/upload-artifact@v4
@@ -2057,6 +2099,25 @@ jobs:
         uses: codecov/codecov-action@v4
         with:
           files: coverage-cpp.xml
+          disable_search: true
+          flags: cpp
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+      # The native MPI progress worker (C), from test-cylinders (mpich).  It
+      # shares the cpp flag: Codecov merges the two uploads into one report.
+      - name: Download C coverage
+        id: c_coverage
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: c-coverage
+
+      - name: Upload C coverage to Codecov
+        if: steps.c_coverage.outcome == 'success' && hashFiles('coverage-c.xml') != ''
+        uses: codecov/codecov-action@v4
+        with:
+          files: coverage-c.xml
           disable_search: true
           flags: cpp
           fail_ci_if_error: false
