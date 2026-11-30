@@ -597,6 +597,59 @@ class TestRebuildNonantMapping(unittest.TestCase):
                     self.assertEqual(expected, actual)
 
 
+class TestRebuildProbabilities(unittest.TestCase):
+    def test_changed_probability_metadata_is_rejected_before_overlay(self):
+        model = TestRebuildSnapshotOrdering.scenario(["alpha"], [1])
+        model._mpisppy_probability = 0.25
+        model._mpisppy_node_list = [
+            types.SimpleNamespace(name="ROOT", cond_prob=1., uncond_prob=1.),
+            types.SimpleNamespace(name="ROOT_0", cond_prob=0.5, uncond_prob=0.5)]
+        data = model._mpisppy_data
+        data.has_variable_probability = True
+        data.prob_coeff = {"ROOT": 0.25, "ROOT_0": np.array([0.5, 0.])}
+        data.prob0_mask = {"ROOT": 1., "ROOT_0": np.array([1., 0.])}
+        snapshot = checkpointing._snapshot_rebuild_model(model)
+        if checkpointing.pyfory_available:
+            codec = checkpointing._new_fory()
+            snapshot = codec.deserialize(codec.serialize(snapshot))
+
+        rebuilt = model.clone()
+        rebuilt._mpisppy_node_list.reverse()
+        checkpointing._restore_rebuild_model_values(rebuilt, snapshot)
+        checkpointing.validate_rebuild_model_state(
+            types.SimpleNamespace(local_scenarios={"scenario": rebuilt}),
+            {"scenario": snapshot})
+
+        for field in ("scenario", "cond_prob", "uncond_prob",
+                      "prob_coeff", "prob0_mask", "has_variable_probability"):
+            with self.subTest(field=field):
+                rebuilt = model.clone()
+                if field == "scenario":
+                    rebuilt._mpisppy_probability = 0.3
+                elif field in ("cond_prob", "uncond_prob"):
+                    setattr(rebuilt._mpisppy_node_list[1], field, 0.6)
+                elif field == "has_variable_probability":
+                    rebuilt._mpisppy_data.has_variable_probability = False
+                else:
+                    getattr(rebuilt._mpisppy_data, field)["ROOT_0"][1] = 0.1
+                rebuilt.alpha.x[1] = -1
+                with self.assertRaisesRegex(
+                        checkpointing.CheckpointMismatch,
+                        "scenario 'scenario'.*different probabilities"):
+                    checkpointing._restore_rebuild_model_values(rebuilt, snapshot)
+                self.assertEqual(rebuilt.alpha.x[1].value, -1)
+                rebuilt.alpha.x[1] = model.alpha.x[1].value
+                with self.assertRaisesRegex(
+                        checkpointing.CheckpointMismatch,
+                        r"checkpoint snapshot \(probabilities\)"):
+                    checkpointing.validate_rebuild_model_state(
+                        types.SimpleNamespace(local_scenarios={"scenario": rebuilt}),
+                        {"scenario": snapshot})
+
+        data.prob_coeff["ROOT_0"][0] = 0.9
+        self.assertEqual(snapshot["probabilities"]["prob_coeff"]["ROOT_0"][0], 0.5)
+
+
 class TestRebuildSuffixLayout(unittest.TestCase):
     def test_import_entries_are_not_structure_but_declarations_are(self):
         import pyomo.environ as pyo
@@ -889,6 +942,65 @@ class TestPyforyRebuildBackend(unittest.TestCase):
             checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
             **overrides,
         )
+
+    def test_changed_scenario_probabilities_refuse_resume_without_nl_hashing(self):
+        writer = _make_ph(self._options(
+            1, disable_checkpoint_nl_fingerprint=True))
+        writer.ph_main()
+        reader = _make_ph(self._options(
+            0, resume_from=self.ckpt_dir, disable_checkpoint_nl_fingerprint=True))
+        for scenario, probability in zip(
+                reader.local_scenarios.values(), (0.1, 0.2, 0.7)):
+            scenario._mpisppy_probability = probability
+        reader._compute_unconditional_node_probabilities(force=True)
+        reader.PH_Prep()
+        with mock.patch.object(reader, "_create_solvers") as create_solvers:
+            with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
+                                        "different probabilities"):
+                reader.Iter0()
+        create_solvers.assert_not_called()
+
+    def test_invalid_proximal_type_reaches_attachment_agreement(self):
+        writer = _make_ph(self._options(1, linearize_proximal_terms=True))
+        writer.ph_main()
+        original_load = checkpointing.load_checkpoint
+        original_agreed = checkpointing.run_agreed
+
+        def invalid_type(*args, **kwargs):
+            leaf, snapshots = original_load(*args, **kwargs)
+            terms = next(iter(snapshots.values()))["proximal_term_types"]
+            terms[next(iter(terms))] = "invalid"
+            return leaf, snapshots
+
+        for early in (False, True):
+            with self.subTest(early=early):
+                reader = _make_ph(self._options(
+                    0, resume_from=self.ckpt_dir, linearize_proximal_terms=True))
+                reader.PH_Prep()
+                if early:
+                    reader.request_PH_attach_before_iter0_solve()
+                failures = []
+
+                def observe_agreement(opt, work, what):
+                    def observe_work():
+                        try:
+                            return work()
+                        except checkpointing.CheckpointMismatch as exc:
+                            failures.append((what, str(exc)))
+                            raise
+                    return original_agreed(opt, observe_work, what)
+
+                with mock.patch.object(checkpointing, "load_checkpoint", invalid_type), \
+                        mock.patch.object(checkpointing, "run_agreed", observe_agreement), \
+                        mock.patch.object(checkpointing, "restore_rebuild_model_state") as replay:
+                    with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
+                                                "Cannot rebuild proximal term 'invalid'"):
+                        reader.Iter0()
+                replay.assert_not_called()
+                self.assertEqual(len(failures), 1)
+                self.assertIn("Cannot rebuild proximal term 'invalid'", failures[0][1])
+                self.assertIn("before solver creation" if early else "proximal state",
+                              failures[0][0])
 
     def test_import_suffix_and_anonymous_domains_resume_after_solving(self):
         from mpisppy.opt.ph import PH

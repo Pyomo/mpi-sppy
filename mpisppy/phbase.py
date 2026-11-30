@@ -1781,12 +1781,23 @@ class PHBase(mpisppy.spopt.SPOpt):
         # their pre_iter0, and a W term already there would add to them.
         # Before _create_solvers, so a persistent solver sees the terms
         # without a second set_instance.
-        if getattr(self, "_deferred_ph_attach", False) \
-                and self._attach_before_iter0_solve:
-            self.attach_PH_to_objective(self._attach_duals,
-                                        self._attach_prox,
-                                        self._attach_smooth)
-            self._deferred_ph_attach = False
+        def attach_before_solve():
+            if getattr(self, "_deferred_ph_attach", False) \
+                    and self._attach_before_iter0_solve:
+                self.attach_PH_to_objective(self._attach_duals,
+                                            self._attach_prox,
+                                            self._attach_smooth)
+                self._deferred_ph_attach = False
+
+        if (self._resumed_from_checkpoint
+                and checkpointing._is_rebuild_backend(
+                    self._checkpoint_leaf_state["backend"])):
+            checkpointing.run_agreed(
+                self, attach_before_solve,
+                "attach their PH terms before solver creation, "
+                "so none of them resumes")
+        else:
+            attach_before_solve()
 
         global_toc("Creating solvers")
         self._create_solvers()
@@ -1982,18 +1993,21 @@ class PHBase(mpisppy.spopt.SPOpt):
         # keeps the iteration-0 model structurally identical to what the user
         # passed in -- helpful for debugging and for LP-only solvers that
         # cannot handle the quadratic prox term until iteration 1.
-        if getattr(self, "_deferred_ph_attach", False):
-            self._attach_PH_to_objective_after_iter0()
-
         if (self._resumed_from_checkpoint
                 and checkpointing._is_rebuild_backend(
                     self._checkpoint_leaf_state["backend"])):
-            checkpointing.run_agreed(
-                self,
-                lambda: checkpointing.restore_rebuild_model_state(
+            def attach_and_restore():
+                if getattr(self, "_deferred_ph_attach", False):
+                    self._attach_PH_to_objective_after_iter0()
+                checkpointing.restore_rebuild_model_state(
                     self, self._checkpoint_rebuild_states,
-                    self._checkpoint_rebuild_pending),
+                    self._checkpoint_rebuild_pending)
+
+            checkpointing.run_agreed(
+                self, attach_and_restore,
                 "replay their proximal state, so none of them resumes")
+        elif getattr(self, "_deferred_ph_attach", False):
+            self._attach_PH_to_objective_after_iter0()
 
         self.reenable_W_and_prox()
 

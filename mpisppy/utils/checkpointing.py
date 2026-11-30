@@ -776,6 +776,25 @@ def _rebuild_nonant_names(scenario):
         scenario._mpisppy_data, "nonant_indices", {}).items()}
 
 
+def _snapshot_rebuild_probabilities(scenario):
+    """Capture stochastic weights that are absent from the NL formulation."""
+    data = scenario._mpisppy_data
+    return {
+        "scenario": _plain_checkpoint_value(
+            getattr(scenario, "_mpisppy_probability", None)),
+        "nodes": {
+            node.name: (_plain_checkpoint_value(node.cond_prob),
+                        _plain_checkpoint_value(node.uncond_prob))
+            for node in getattr(scenario, "_mpisppy_node_list", ())},
+        "has_variable_probability": getattr(
+            data, "has_variable_probability", False),
+        **{name: {node: (value.copy() if isinstance(value, np.ndarray)
+                        else _plain_checkpoint_value(value))
+                  for node, value in getattr(data, name, {}).items()}
+           for name in ("prob_coeff", "prob0_mask")},
+    }
+
+
 def _snapshot_rebuild_model(scenario):
     """Capture plain PH/scenario state for a rebuild backend.
 
@@ -832,6 +851,7 @@ def _snapshot_rebuild_model(scenario):
         "state_version": REBUILD_STATE_VERSION,
         "scenario_name": str(scenario.name),
         "nonant_names": _rebuild_nonant_names(scenario),
+        "probabilities": _snapshot_rebuild_probabilities(scenario),
         "component_layout": _component_layout(scenario),
         "variables": variables,
         "variable_values": _pack_checkpoint_values(variable_values),
@@ -1015,6 +1035,12 @@ def _restore_rebuild_model_values(scenario, snapshot):
             f"The rebuilt scenario '{scenario.name}' has a different nonant "
             "variable mapping from its checkpoint; each (node, index) must "
             "refer to the same variable.")
+
+    if not _checkpoint_state_equal(
+            snapshot["probabilities"], _snapshot_rebuild_probabilities(scenario)):
+        raise CheckpointMismatch(
+            f"The rebuilt scenario '{scenario.name}' has different "
+            "probabilities from its checkpoint.")
 
     # Restore mutable Params first. Bound expressions that refer to them then
     # regain their checkpoint values without being replaced by constants.
