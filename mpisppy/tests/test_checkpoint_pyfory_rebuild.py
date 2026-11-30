@@ -522,6 +522,81 @@ print(json.dumps([names, indices]))
             self.assertNotEqual(orders[0], orders[1])
 
 
+class TestRebuildNonantMapping(unittest.TestCase):
+    @staticmethod
+    def make_ph(reverse=False):
+        from mpisppy.opt.ph import PH
+        from mpisppy.tests.examples.farmer import scenario_creator
+
+        def creator(sname):
+            model = scenario_creator(sname, use_integer=False,
+                                     crops_multiplier=1)
+            if reverse:
+                for node in model._mpisppy_node_list:
+                    node.nonant_vardata_list.reverse()
+            return model
+
+        ph = PH(_options(1), SCENARIO_NAMES, creator)
+        ph.PH_Prep(defer_attach=False)
+        return ph
+
+    def test_reordered_nonants_are_rejected_before_state_overlay(self):
+        writer = self.make_ph()
+        rebuilt = self.make_ph(reverse=True)
+        for sname, scenario in writer.local_scenarios.items():
+            for i, key in enumerate(scenario._mpisppy_data.nonant_indices):
+                scenario._mpisppy_model.W[key] = 10.0 * (i + 1)
+            snapshot = checkpointing._snapshot_rebuild_model(scenario)
+            target = rebuilt.local_scenarios[sname]
+            before = checkpointing._snapshot_rebuild_model(target)
+            with self.assertRaisesRegex(
+                    checkpointing.CheckpointMismatch,
+                    "different nonant variable mapping"):
+                checkpointing._restore_rebuild_model_values(target, snapshot)
+            self.assertTrue(checkpointing._checkpoint_state_equal(
+                before, checkpointing._snapshot_rebuild_model(target)))
+
+    def test_matching_mapping_restores_weights_by_variable(self):
+        import pyomo.environ as pyo
+
+        writer = self.make_ph()
+        snapshots = {}
+        for sname, scenario in writer.local_scenarios.items():
+            for i, key in enumerate(scenario._mpisppy_data.nonant_indices):
+                scenario._mpisppy_model.W[key] = 10.0 * (i + 1)
+            snapshots[sname] = checkpointing._snapshot_rebuild_model(scenario)
+        backends = [None]
+        if checkpointing.pyfory_available:
+            backends.append(checkpointing.PYFORY_REBUILD_BACKEND)
+        for backend in backends:
+            with self.subTest(backend=backend):
+                rebuilt = self.make_ph()
+                decoded = copy.deepcopy(snapshots)
+                if backend is not None:
+                    codec = checkpointing._new_rebuild_codec(backend)
+                    decoded = codec.deserialize(codec.serialize(snapshots))
+                # Dictionary insertion order does not change index meanings.
+                for snapshot in decoded.values():
+                    snapshot["nonant_names"] = dict(reversed(
+                        list(snapshot["nonant_names"].items())))
+                pending = checkpointing.prepare_rebuild_model_state(
+                    rebuilt, decoded, {})
+                checkpointing.restore_rebuild_model_state(
+                    rebuilt, decoded, pending)
+                checkpointing.restore_rebuild_solve_state(rebuilt, decoded)
+                checkpointing.finalize_and_validate_rebuild_model_state(
+                    rebuilt, decoded)
+                for sname, scenario in rebuilt.local_scenarios.items():
+                    source = writer.local_scenarios[sname]
+                    expected = {
+                        var.name: pyo.value(source._mpisppy_model.W[key])
+                        for key, var in source._mpisppy_data.nonant_indices.items()}
+                    actual = {
+                        var.name: pyo.value(scenario._mpisppy_model.W[key])
+                        for key, var in scenario._mpisppy_data.nonant_indices.items()}
+                    self.assertEqual(expected, actual)
+
+
 class TestRebuildSuffixLayout(unittest.TestCase):
     def test_import_entries_are_not_structure_but_declarations_are(self):
         import pyomo.environ as pyo

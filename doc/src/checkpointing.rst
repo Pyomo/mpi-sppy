@@ -152,6 +152,8 @@ constraints, or objective edits made during a previous run.
 
 By default, the backend compares the saved state snapshot with the rebuilt
 model after restoration. It does not fingerprint the full Pyomo model graph.
+Before restoring indexed PH state, it checks that each nonant's node and
+index still refer to the saved variable name. Reordered nonants are refused.
 
 ``--checkpoint-nl-fingerprint`` stores one ``.nl.sha256`` file per scenario.
 The digest covers Pyomo's active NL solver formulation, written with sorted

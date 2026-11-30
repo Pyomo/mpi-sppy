@@ -776,6 +776,12 @@ def _restore_variable_domain(scenario, var_name, state):
     return domain
 
 
+def _rebuild_nonant_names(scenario):
+    """Identify the variables addressed by indexed PH state."""
+    return {key: var.name for key, var in getattr(
+        scenario._mpisppy_data, "nonant_indices", {}).items()}
+
+
 def _snapshot_rebuild_model(scenario):
     """Capture plain PH/scenario state for a rebuild backend.
 
@@ -831,6 +837,7 @@ def _snapshot_rebuild_model(scenario):
     return {
         "state_version": REBUILD_STATE_VERSION,
         "scenario_name": str(scenario.name),
+        "nonant_names": _rebuild_nonant_names(scenario),
         "component_layout": _component_layout(scenario),
         "variables": variables,
         "variable_values": _pack_checkpoint_values(variable_values),
@@ -1007,6 +1014,12 @@ def _restore_rebuild_model_values(scenario, snapshot):
             f"The pyfory state belongs to scenario "
             f"'{snapshot.get('scenario_name')}', not '{scenario.name}'."
         )
+
+    if snapshot["nonant_names"] != _rebuild_nonant_names(scenario):
+        raise CheckpointMismatch(
+            f"The rebuilt scenario '{scenario.name}' has a different nonant "
+            "variable mapping from its checkpoint; each (node, index) must "
+            "refer to the same variable.")
 
     # Restore mutable Params first. Bound expressions that refer to them then
     # regain their checkpoint values without being replaced by constants.
