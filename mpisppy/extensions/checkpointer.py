@@ -156,9 +156,9 @@ def _same_objective(a, b):
 
 
 class Checkpointer(Extension):
-    checkpoint_rebuild_safe = True
-
     """Write a resumable checkpoint at each completed PH iteration."""
+
+    checkpoint_rebuild_safe = True
 
     # Nothing to carry across a resume. This is the extension doing the
     # checkpointing. Its attributes describe the file it last wrote and

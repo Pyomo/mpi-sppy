@@ -130,6 +130,12 @@ iteration number. It retains the rank leaf and spoke files in their existing
 pickle formats. As with other checkpoint files, only load checkpoints from
 trusted sources.
 
+Variable domains may be built-in Pyomo domains, named model Sets, or anonymous
+numeric RangeSets. Other anonymous domains are refused during the startup
+probe, which checks snapshot restoration even without NL fingerprinting.
+Solver-populated ``IMPORT`` Suffix entries are not restored or counted as
+model structure; the Suffix declarations are still checked on resume.
+
 Extensions are refused unless they set ``checkpoint_rebuild_safe = True`` and
 implement ``checkpoint_model_state()`` and
 ``restore_checkpoint_model_state(state)``. The save hook returns plain data;

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import types
 import unittest
+from collections import namedtuple
 from unittest import mock
 
 import numpy as np
@@ -34,6 +35,218 @@ from mpisppy.tests.test_checkpoint import (
     solver_available,
 )
 from mpisppy.tests.utils import subprocess_env
+
+
+def _prox_integrality_scenario(sname, binary):
+    import pyomo.environ as pyo
+
+    from mpisppy.utils.sputils import attach_root_node
+
+    model = pyo.ConcreteModel(name=sname)
+    model.x = pyo.Var(domain=pyo.Binary if binary else pyo.Integers,
+                      bounds=(0, 5))
+    model.minimum = pyo.Constraint(expr=model.x >= 0.25 + int(sname[-1]) / 10)
+    model.obj = pyo.Objective(expr=model.x)
+    model._mpisppy_probability = "uniform"
+    attach_root_node(model, model.obj.expr, [model.x])
+    return model
+
+
+def _prox_formulation(ph):
+    """Compare expressions independently of the checkpoint snapshot codec."""
+    import pyomo.environ as pyo
+    from pyomo.repn import generate_standard_repn
+
+    def expression(expr):
+        repn = generate_standard_repn(expr)
+        return (repn.constant,
+                sorted((var.name, coef) for var, coef in
+                       zip(repn.linear_vars, repn.linear_coefs)),
+                sorted((tuple(var.name for var in pair), coef)
+                       for pair, coef in
+                       zip(repn.quadratic_vars, repn.quadratic_coefs)))
+
+    result = {}
+    for sname, scenario in ph.local_scenarios.items():
+        managers = scenario._mpisppy_data.xsqvar_prox_approx or {}
+        cuts = getattr(scenario._mpisppy_model, "xsqvar_cuts", {})
+        result[sname] = (
+            {manager.xvar.name: type(manager).__name__
+             for manager in managers.values()},
+            [(cut.name, expression(cut.body), pyo.value(cut.lower),
+              pyo.value(cut.upper), cut.active) for cut in cuts.values()],
+            expression(scenario.obj.expr),
+        )
+    return result
+
+
+def _domain_suffix_scenario(sname, domain_kind):
+    import pyomo.environ as pyo
+
+    model = _prox_integrality_scenario(sname, binary=False)
+    if domain_kind == "range":
+        model.x.domain = pyo.RangeSet(0, 5)
+    elif domain_kind == "boolean":
+        model.x.domain = pyo.Boolean
+    else:
+        model.x.domain = pyo.Reals
+        model.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
+    return model
+
+
+@unittest.skipUnless(checkpointing.pyfory_available and solver_available,
+                     "pyfory and a solver are required")
+class TestRebuildProximalIntegrality(unittest.TestCase):
+    def test_relaxed_attachment_survives_enforcement_and_resume(self):
+        from mpisppy.extensions.extension import MultiExtension
+        from mpisppy.extensions.integer_relax_then_enforce import (
+            IntegerRelaxThenEnforce,
+        )
+        from mpisppy.opt.ph import PH
+
+        for binary, linearize in ((False, True), (True, True), (True, False)):
+            for stop in (1, 4):
+                with self.subTest(binary=binary, linearize=linearize, stop=stop), \
+                        tempfile.TemporaryDirectory() as ckpt_dir:
+                    def make(iters, write=False, resume=False):
+                        options = _options(
+                            iters, ckpt_dir=ckpt_dir if write else None,
+                            resume_from=ckpt_dir if resume else None,
+                            checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
+                            checkpoint_structural_cfg={
+                                "model": "prox-integrality", "binary": binary},
+                            linearize_proximal_terms=linearize,
+                            linearize_binary_proximal_terms=True,
+                            stop_at_iteration_number=6,
+                            integer_relax_then_enforce_options={"ratio": 0.25})
+                        classes = [IntegerRelaxThenEnforce]
+                        if write:
+                            classes.insert(0, Checkpointer)
+                        return PH(
+                            options, SCENARIO_NAMES, _prox_integrality_scenario,
+                            scenario_creator_kwargs={"binary": binary},
+                            extensions=MultiExtension,
+                            extension_kwargs={"ext_classes": classes})
+
+                    reference = make(6)
+                    reference.ph_main(finalize=False)
+                    writer = make(stop, write=True)
+                    writer.ph_main(finalize=False)
+                    self.assertEqual(
+                        writer.extobject.extdict[
+                            "IntegerRelaxThenEnforce"]._integers_relaxed,
+                        stop == 1)
+                    if linearize:
+                        states = [
+                            state for scenario in writer.local_scenarios.values()
+                            for state in checkpointing._prox_approx_snapshot(
+                                scenario).values()]
+                        self.assertTrue(states)
+                        self.assertTrue(all(
+                            state["kind"] == "continuous" for state in states))
+                        if stop == 4:
+                            self.assertTrue(any(state["cut_records"]
+                                                for state in states))
+                    before = _prox_formulation(writer)
+                    resumed = make(6 - stop, resume=True)
+                    resumed.PH_Prep()
+                    resumed.Iter0()
+                    self.assertEqual(_prox_formulation(resumed), before)
+                    resumed.iterk_loop()
+                    resumed_values = _flat_snapshot(resumed)
+                    for key, value in _flat_snapshot(reference).items():
+                        self.assertAlmostEqual(
+                            value, resumed_values[key], places=7)
+
+                    if linearize:
+                        scenario = next(iter(resumed.local_scenarios.values()))
+                        snapshot = checkpointing._snapshot_rebuild_model(scenario)
+                        snapshot["prox_approx"]["x"]["kind"] = "discrete"
+                        with self.assertRaisesRegex(
+                                checkpointing.CheckpointMismatch,
+                                "does not match saved kind"):
+                            checkpointing._replay_prox_approx(
+                                resumed, scenario, snapshot)
+
+
+class TestGenerationCopySelection(unittest.TestCase):
+    def test_rebuild_sweep_requires_an_unambiguous_write_identity(self):
+        with tempfile.TemporaryDirectory() as ckpt_dir:
+            hub = os.path.join(ckpt_dir, "hub")
+            for suffix, write_id in (("", "new"), (".retiring", "old")):
+                path = os.path.join(hub, "gen_0001" + suffix)
+                os.makedirs(path)
+                with open(os.path.join(path, "hub_rank_0000.pkl"), "wb") as stream:
+                    pickle.dump({"backend": "pyfory-rebuild",
+                                 "write_id": write_id}, stream)
+            self.assertEqual(
+                checkpointing._generation_copy_for_manifest(
+                    hub, 1, "pyfory-rebuild", "old"),
+                os.path.join(hub, "gen_0001.retiring"))
+            for write_id in (None, "missing"):
+                with self.subTest(write_id=write_id):
+                    checkpointing._publish_manifest(ckpt_dir, {
+                        "generation": 1, "backend": "pyfory-rebuild",
+                        "write_id": write_id})
+                    with self.assertRaises(checkpointing.CheckpointMismatch):
+                        checkpointing._sweep_uncommitted_generations(ckpt_dir, hub)
+                    self.assertEqual(sorted(os.listdir(hub)),
+                                     ["gen_0001", "gen_0001.retiring"])
+
+    def test_dill_sweep_preserves_unreadable_candidates(self):
+        for retiring in (False, True):
+            with self.subTest(retiring=retiring), \
+                    tempfile.TemporaryDirectory() as ckpt_dir:
+                hub = os.path.join(ckpt_dir, "hub")
+                final = os.path.join(hub, "gen_0001")
+                os.makedirs(final)
+                with open(os.path.join(final, "hub_rank_0000.pkl"), "wb"):
+                    pass
+                if retiring:
+                    os.makedirs(final + ".retiring")
+                    with open(os.path.join(final + ".retiring",
+                                           "hub_rank_0000.pkl"), "wb") as stream:
+                        pickle.dump({"backend": "dill-reload"}, stream)
+                checkpointing._publish_manifest(ckpt_dir, {
+                    "generation": 1, "backend": "dill-reload"})
+                before = sorted(os.listdir(hub))
+                checkpointing._sweep_uncommitted_generations(ckpt_dir, hub)
+                self.assertEqual(sorted(os.listdir(hub)), before)
+                with self.assertRaises(checkpointing.CheckpointMismatch):
+                    checkpointing._generation_copy_for_manifest(
+                        hub, 1, "dill-reload", None)
+
+    def test_damaged_rank_leaf_does_not_select_a_different_copy(self):
+        with tempfile.TemporaryDirectory() as ckpt_dir:
+            opt = types.SimpleNamespace(
+                options={"checkpoint_structural_cfg": {"model": "test"}},
+                n_proc=2, cylinder_rank=1, local_scenarios={})
+            manifest = {
+                "generation": 1, "backend": "dill-reload", "n_proc": 2,
+                "format_version": checkpointing.FORMAT_VERSION,
+                "structural_fingerprint": checkpointing.structural_fingerprint(
+                    opt.options),
+            }
+            checkpointing._publish_manifest(ckpt_dir, manifest)
+            hub = os.path.join(ckpt_dir, "hub")
+            for suffix in ("", ".retiring"):
+                path = os.path.join(hub, "gen_0001" + suffix)
+                os.makedirs(path)
+                for rank in (0, 1):
+                    with open(os.path.join(path, checkpointing._leaf_filename(rank)),
+                              "wb") as stream:
+                        if rank == 1 and not suffix:
+                            continue
+                        pickle.dump({"backend": "dill-reload"}, stream)
+            # Simulate rank 1 serially. Its unreadable final leaf must be read
+            # and fail, even though its retiring leaf is readable.
+            with mock.patch.object(checkpointing, "require_backend_dependency"):
+                with self.assertRaises(EOFError):
+                    checkpointing.load_checkpoint(opt, ckpt_dir)
+
+
+# A named tuple survives pickle, but is not registered with the pyfory codec.
+RebuildModelMarker = namedtuple("RebuildModelMarker", "value lower_bound")
 
 
 class RebuildSafeStateExtension(Extension):
@@ -78,6 +291,7 @@ class RebuildSafeStateExtension(Extension):
             "variable_name": "rebuild_extension_marker",
             "constraint_name": "rebuild_extension_marker_lb",
             "lower_bound": -2.0,
+            "marker": RebuildModelMarker(73.0, -2.0),
         }
 
     def restore_checkpoint_model_state(self, state):
@@ -105,7 +319,7 @@ class RebuildMissingModelStateHooksExtension(Extension):
 
 
 class RebuildUnencodableModelStateExtension(Extension):
-    """Return model state outside the plain pyfory checkpoint format."""
+    """Return model state that cannot be stored in the pickle leaf."""
 
     checkpoint_rebuild_safe = True
 
@@ -116,7 +330,7 @@ class RebuildUnencodableModelStateExtension(Extension):
         pass
 
     def checkpoint_model_state(self):
-        return object()
+        return lambda: None
 
     def restore_checkpoint_model_state(self, state):
         pass
@@ -226,6 +440,206 @@ class TestPyforyRebuildProbeClone(unittest.TestCase):
         self.assertTrue(stream.writable())
 
 
+class TestRebuildSnapshotOrdering(unittest.TestCase):
+    @staticmethod
+    def scenario(names, indices):
+        import pyomo.environ as pyo
+
+        model = pyo.ConcreteModel(name="scenario")
+        model._mpisppy_data = types.SimpleNamespace(
+            inner_bound=None, outer_bound=None)
+        values = {1: 11, "1": 22, ("tag", 2): 33}
+        for name in names:
+            block = pyo.Block()
+            model.add_component(name, block)
+            block.x = pyo.Var(pyo.Any, dense=False)
+            block.p = pyo.Param(pyo.Any, mutable=True)
+            for index in indices:
+                value = values[index] + (100 if name == "alpha" else 200)
+                block.x[index] = value
+                block.p[index] = value + 1
+        return model
+
+    def test_component_and_mixed_index_order_do_not_change_snapshot(self):
+        import pyomo.environ as pyo
+
+        indices = [1, "1", ("tag", 2)]
+        writer = self.scenario(["alpha", "beta"], indices)
+        rebuilt = self.scenario(["beta", "alpha"], list(reversed(indices)))
+        snapshot = checkpointing._snapshot_rebuild_model(writer)
+        self.assertTrue(checkpointing._checkpoint_state_equal(
+            snapshot, checkpointing._snapshot_rebuild_model(rebuilt)))
+
+        for var in rebuilt.component_data_objects(pyo.Var):
+            var.set_value(-1)
+        for param in rebuilt.component_data_objects(pyo.Param):
+            param.set_value(-2)
+        checkpointing._restore_rebuild_model_values(rebuilt, snapshot)
+        opt = types.SimpleNamespace(local_scenarios={"scenario": rebuilt})
+        checkpointing.validate_rebuild_model_state(opt, {"scenario": snapshot})
+        for component_type in (pyo.Var, pyo.Param):
+            for datum in writer.component_data_objects(component_type):
+                self.assertEqual(pyo.value(rebuilt.find_component(datum.name)),
+                                 pyo.value(datum))
+
+    @unittest.skipUnless(checkpointing.pyfory_available, "pyfory is required")
+    def test_snapshot_restores_across_hash_seeds(self):
+        script = """
+import json
+import sys
+from types import SimpleNamespace
+from mpisppy.tests.test_checkpoint_pyfory_rebuild import TestRebuildSnapshotOrdering
+from mpisppy.utils import checkpointing as cp
+
+names = list({"alpha", "beta"})
+indices = list({1, "1", ("tag", 2)})
+model = TestRebuildSnapshotOrdering.scenario(names, indices)
+if sys.argv[1] == "write":
+    with open(sys.argv[2], "wb") as stream:
+        stream.write(cp._new_fory().serialize(cp._snapshot_rebuild_model(model)))
+else:
+    with open(sys.argv[2], "rb") as stream:
+        snapshot = cp._new_fory().deserialize(stream.read())
+    cp._restore_rebuild_model_values(model, snapshot)
+    cp.validate_rebuild_model_state(
+        SimpleNamespace(local_scenarios={"scenario": model}),
+        {"scenario": snapshot})
+print(json.dumps([names, indices]))
+"""
+        with tempfile.TemporaryDirectory() as ckpt_dir:
+            path = os.path.join(ckpt_dir, "snapshot.fory")
+            orders = []
+            for mode, seed in (("write", "1"), ("read", "2")):
+                with mock.patch.dict(os.environ, {"PYTHONHASHSEED": seed}):
+                    result = subprocess.run(
+                        [sys.executable, "-c", script, mode, path],
+                        capture_output=True, text=True, timeout=120, check=False,
+                        env=subprocess_env())
+                self.assertEqual(result.returncode, 0, msg=result.stderr)
+                orders.append(json.loads(result.stdout.splitlines()[-1]))
+            self.assertNotEqual(orders[0], orders[1])
+
+
+class TestRebuildSuffixLayout(unittest.TestCase):
+    def test_import_entries_are_not_structure_but_declarations_are(self):
+        import pyomo.environ as pyo
+
+        model = pyo.ConcreteModel(name="scenario")
+        model.x = pyo.Var()
+        model.row = pyo.Constraint(expr=model.x >= 1)
+        model.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
+        model._mpisppy_data = types.SimpleNamespace(
+            inner_bound=None, outer_bound=None)
+        rebuilt = model.clone()
+        model.dual[model.row] = 2.5
+        snapshot = checkpointing._snapshot_rebuild_model(model)
+        opt = types.SimpleNamespace(local_scenarios={"scenario": rebuilt})
+        checkpointing.restore_rebuild_model_state(opt, {"scenario": snapshot})
+        checkpointing.validate_rebuild_model_state(opt, {"scenario": snapshot})
+
+        for direction in (pyo.Suffix.LOCAL, pyo.Suffix.EXPORT,
+                          pyo.Suffix.IMPORT_EXPORT):
+            with self.subTest(direction=direction):
+                rebuilt.dual.direction = direction
+                self.assertNotEqual(checkpointing._component_layout(rebuilt),
+                                    snapshot["component_layout"])
+        rebuilt.dual.direction = pyo.Suffix.IMPORT
+        rebuilt.dual.datatype = pyo.Suffix.INT
+        self.assertNotEqual(checkpointing._component_layout(rebuilt),
+                            snapshot["component_layout"])
+
+    def test_local_and_export_suffix_entry_counts_still_matter(self):
+        import pyomo.environ as pyo
+
+        for direction in (pyo.Suffix.LOCAL, pyo.Suffix.EXPORT,
+                          pyo.Suffix.IMPORT_EXPORT):
+            with self.subTest(direction=direction):
+                model = pyo.ConcreteModel()
+                model.x = pyo.Var()
+                model.state = pyo.Suffix(direction=direction)
+                before = checkpointing._component_layout(model)
+                model.state[model.x] = 1
+                self.assertNotEqual(checkpointing._component_layout(model), before)
+
+
+@unittest.skipUnless(checkpointing.pyfory_available, "pyfory is required")
+class TestRebuildVariableDomains(unittest.TestCase):
+    @staticmethod
+    def scenario(domain):
+        import pyomo.environ as pyo
+
+        model = pyo.ConcreteModel(name="scenario")
+        model.choices = pyo.Set(initialize=[1, 3, 7])
+        model.indexed_choices = pyo.Set([1], initialize={1: [2, 4]})
+        model.x = pyo.Var(domain=domain(model))
+        model._mpisppy_data = types.SimpleNamespace(
+            inner_bound=None, outer_bound=None)
+        return model
+
+    def test_domain_round_trips_preserve_membership_and_named_references(self):
+        import pyomo.environ as pyo
+        from pyomo.core.base.range import NumericRange
+
+        domains = {
+            "boolean": lambda m: pyo.Boolean,
+            "range": lambda m: pyo.RangeSet(0, 5),
+            "stepped": lambda m: pyo.RangeSet(1, 7, 2),
+            "fractional_step": lambda m: pyo.RangeSet(0, 2, 0.5),
+            "open": lambda m: pyo.RangeSet(ranges=[
+                NumericRange(0, 1, 0, closed=(False, True))]),
+            "unbounded": lambda m: pyo.RangeSet(2, None, 2),
+            "union": lambda m: pyo.RangeSet(ranges=[
+                NumericRange(-5, -1, 2), NumericRange(2, 4, 0)]),
+            "named": lambda m: m.choices,
+            "indexed": lambda m: m.indexed_choices[1],
+        }
+        for label, factory in domains.items():
+            with self.subTest(domain=label):
+                saved = self.scenario(factory)
+                snapshot = checkpointing._snapshot_rebuild_model(saved)
+                decoded = checkpointing._new_fory().deserialize(
+                    checkpointing._new_fory().serialize(snapshot))
+                rebuilt = self.scenario(lambda m: pyo.Reals)
+                checkpointing._restore_rebuild_model_values(rebuilt, decoded)
+                opt = types.SimpleNamespace(local_scenarios={"scenario": rebuilt})
+                checkpointing.validate_rebuild_model_state(opt, {"scenario": decoded})
+                for point in (-7, -5, -3, -1, 0, 0.25, 0.5, 1, 2, 3, 4, 5, 7, 100):
+                    self.assertEqual(point in saved.x.domain,
+                                     point in rebuilt.x.domain)
+                if label == "boolean":
+                    self.assertIs(rebuilt.x.domain, pyo.Boolean)
+                elif label == "named":
+                    self.assertIs(rebuilt.x.domain, rebuilt.choices)
+                elif label == "indexed":
+                    self.assertIs(rebuilt.x.domain, rebuilt.indexed_choices[1])
+
+    def test_probe_rejects_unsupported_domain_without_nl_fingerprinting(self):
+        import pyomo.environ as pyo
+
+        model = self.scenario(lambda m: pyo.Set(initialize=[1, 3]))
+        opt = types.SimpleNamespace(
+            options={"checkpoint_nl_fingerprint": False}, cylinder_rank=0,
+            n_proc=1, local_scenarios={"scenario": model})
+        with self.assertRaisesRegex(RuntimeError, "unsupported anonymous domain"):
+            checkpointing.probe_model_checkpointable(
+                opt, checkpointing.PYFORY_REBUILD_BACKEND)
+
+    def test_probe_checks_overlay_without_nl_fingerprinting(self):
+        import pyomo.environ as pyo
+
+        model = self.scenario(lambda m: pyo.RangeSet(0, 5))
+        opt = types.SimpleNamespace(
+            options={"checkpoint_nl_fingerprint": False}, cylinder_rank=0,
+            n_proc=1, local_scenarios={"scenario": model})
+        checkpointing.probe_model_checkpointable(
+            opt, checkpointing.PYFORY_REBUILD_BACKEND)
+        with mock.patch.object(checkpointing, "_restore_rebuild_model_values",
+                               side_effect=ValueError("injected overlay failure")):
+            with self.assertRaisesRegex(RuntimeError, "injected overlay failure"):
+                checkpointing.probe_model_checkpointable(
+                    opt, checkpointing.PYFORY_REBUILD_BACKEND)
+
+
 class TestRebuildConstraintActivity(unittest.TestCase):
     def test_changed_indexed_constraint_activity_refuses_resume(self):
         import pyomo.environ as pyo
@@ -307,6 +721,45 @@ class TestPyforyRebuildBackend(unittest.TestCase):
             checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
             **overrides,
         )
+
+    def test_import_suffix_and_anonymous_domains_resume_after_solving(self):
+        from mpisppy.opt.ph import PH
+        from mpisppy.tests.test_checkpoint import solver_name
+
+        for domain_kind in ("range", "boolean", "dual"):
+            with self.subTest(domain=domain_kind), \
+                    tempfile.TemporaryDirectory() as ckpt_dir:
+                def make(resume=False):
+                    options = _options(
+                        0 if resume else 2,
+                        ckpt_dir=None if resume else ckpt_dir,
+                        resume_from=ckpt_dir if resume else None,
+                        checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
+                        checkpoint_structural_cfg={
+                            "model": "domain-suffix", "domain": domain_kind},
+                        # The IMPORT suffix is populated by a file-based LP solve.
+                        solver_name=solver_name.replace("_persistent", ""),
+                        linearize_proximal_terms=True)
+                    return PH(
+                        options, SCENARIO_NAMES, _domain_suffix_scenario,
+                        scenario_creator_kwargs={"domain_kind": domain_kind},
+                        extensions=None if resume else Checkpointer)
+
+                writer = make()
+                writer.ph_main(finalize=False)
+                if domain_kind == "dual":
+                    self.assertTrue(all(len(s.dual) > 0
+                                        for s in writer.local_scenarios.values()))
+                resumed = make(resume=True)
+                resumed.PH_Prep()
+                resumed.Iter0()
+                self.assertEqual(_flat_snapshot(resumed), _flat_snapshot(writer))
+                if domain_kind == "dual":
+                    self.assertTrue(all(len(s.dual) == 0
+                                        for s in resumed.local_scenarios.values()))
+                # A subsequent solve must accept the restored domains/suffixes.
+                resumed.options["PHIterLimit"] = 1
+                resumed.iterk_loop()
 
     def test_round_trip_and_resume_in_a_fresh_process(self):
         reference = _make_ph(_options(self.N))
@@ -474,6 +927,33 @@ class TestPyforyRebuildBackend(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.ckpt_dir, "hub")),
                          ["gen_0001"])
 
+    def test_dill_can_write_after_a_committed_leaf_is_damaged(self):
+        opt = _make_ph(_options(1, ckpt_dir=self.ckpt_dir))
+        opt.ph_main()
+        path = os.path.join(self.ckpt_dir, "hub", "gen_0001",
+                            "hub_rank_0000.pkl")
+        with open(path, "wb"):
+            pass
+        checkpointing.write_checkpoint(opt, self.ckpt_dir, 2)
+        leaf, _ = checkpointing.load_checkpoint(opt, self.ckpt_dir)
+        self.assertEqual(leaf["generation"], 2)
+
+    def test_cleanup_failure_preserves_the_publish_error(self):
+        opt = _make_ph(self._options(1))
+        opt.ph_main()
+        publish_error = OSError("injected publication failure")
+        cleanup_error = checkpointing.CheckpointMismatch("injected cleanup failure")
+        with mock.patch.object(checkpointing, "_publish_generation",
+                               side_effect=publish_error), \
+                mock.patch.object(checkpointing, "_sweep_uncommitted_generations",
+                                  side_effect=[None, cleanup_error]):
+            with self.assertRaises(OSError) as caught:
+                checkpointing.write_checkpoint(
+                    opt, self.ckpt_dir, 2,
+                    backend=checkpointing.PYFORY_REBUILD_BACKEND)
+        self.assertIs(caught.exception, publish_error)
+        self.assertIs(caught.exception.__cause__, cleanup_error)
+
     def test_linearized_prox_cuts_and_manager_state_are_replayed(self):
         options = self._options(2, linearize_proximal_terms=True)
         writer = _make_ph(options)
@@ -573,6 +1053,10 @@ class TestPyforyRebuildBackend(unittest.TestCase):
         self.assertEqual(
             extension.restored_model_state["variable_name"],
             "rebuild_extension_marker")
+        self.assertIs(type(extension.restored_model_state["marker"]),
+                      RebuildModelMarker)
+        self.assertEqual(extension.restored_model_state["marker"],
+                         RebuildModelMarker(73.0, -2.0))
 
     def test_extension_rebuild_opt_in_requires_both_model_state_hooks(self):
         unsafe = _make_ph(
@@ -583,7 +1067,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                 "does not implement both checkpoint model-state hooks"):
             unsafe.ph_main()
 
-    def test_extension_model_state_must_be_encodable_by_pyfory(self):
+    def test_extension_model_state_must_be_encodable_by_pickle(self):
         unencodable = _make_ph(
             self._options(1),
             extension_name="rebuild_unencodable_model_state")

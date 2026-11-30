@@ -534,7 +534,7 @@ def _safe_index(index, context=None):
 
 def _component_layout(scenario):
     """Describe model structure that scenario_creator/extensions rebuild."""
-    from pyomo.environ import Constraint
+    from pyomo.environ import Constraint, Suffix
 
     layout = []
     for component in scenario.component_objects(descend_into=True,
@@ -543,6 +543,16 @@ def _component_layout(scenario):
             size = len(component)
         except TypeError:
             size = 1
+        suffix_metadata = ()
+        if isinstance(component, Suffix):
+            suffix_metadata = (
+                int(component.direction),
+                None if component.datatype is None else int(component.datatype),
+            )
+            # An IMPORT suffix contains solve results, not model structure.
+            # Other suffixes may hold solver inputs or transformation state.
+            if component.direction == Suffix.IMPORT:
+                size = 0
         layout.append((
             component.name,
             type(component).__module__,
@@ -552,6 +562,7 @@ def _component_layout(scenario):
             tuple(sorted(data.name for data in component.values()
                          if not data.active))
             if isinstance(component, Constraint) else (),
+            suffix_metadata,
         ))
     return sorted(layout)
 
@@ -567,6 +578,11 @@ def _prox_cut_owner_and_index(key):
 
 def _prox_approx_snapshot(scenario):
     """Store PH's proximal cuts and their manager bookkeeping."""
+    from mpisppy.utils.prox_approx import (
+        ProxApproxManagerContinuous,
+        ProxApproxManagerDiscrete,
+    )
+
     managers = getattr(scenario._mpisppy_data, "xsqvar_prox_approx", False)
     if not managers:
         return None
@@ -581,12 +597,12 @@ def _prox_approx_snapshot(scenario):
     for manager in managers.values():
         var_name = manager.xvar.name
         manager_cuts = cuts_by_manager.get(tuple(manager.var_index), ())
-        if manager.xvar.is_integer():
+        if type(manager) is ProxApproxManagerDiscrete:
             result[var_name] = {
                 "kind": "discrete",
                 "cut_indices": sorted(index for index, _ in manager_cuts),
             }
-        else:
+        elif type(manager) is ProxApproxManagerContinuous:
             from pyomo.core.expr.numeric_expr import LinearExpression
             from pyomo.environ import value as pyo_value
 
@@ -632,7 +648,67 @@ def _prox_approx_snapshot(scenario):
                 "cut_index": int(manager.cut_index),
                 "cut_records": sorted(cut_records),
             }
+        else:
+            raise TypeError(
+                f"Unsupported proximal manager '{type(manager).__name__}' "
+                f"for '{var_name}'.")
     return result
+
+
+def _snapshot_variable_domain(scenario, var):
+    """Describe a domain without depending on an anonymous Set's name."""
+    import pyomo.environ as pyo
+    from pyomo.core.base.range import NumericRange
+
+    domain = var.domain
+    name = domain.name
+    if getattr(pyo, name, None) is domain:
+        return ("builtin", name)
+    if scenario.find_component(name) is domain:
+        return ("component", name)
+    if isinstance(domain, pyo.RangeSet):
+        ranges = []
+        for interval in domain.ranges():
+            if type(interval) is not NumericRange:
+                break
+            ranges.append((
+                _plain_checkpoint_value(interval.start, var.name),
+                _plain_checkpoint_value(interval.end, var.name),
+                int(interval.step), tuple(interval.closed),
+            ))
+        else:
+            return ("ranges", ranges)
+    raise TypeError(
+        f"Variable '{var.name}' in scenario '{scenario.name}' has an "
+        f"unsupported anonymous domain '{name}'; pyfory-rebuild requires "
+        "a built-in domain, a named model Set, or a numeric RangeSet.")
+
+
+def _restore_variable_domain(scenario, var_name, state):
+    """Resolve a saved domain on the rebuilt model or reconstruct its ranges."""
+    import pyomo.environ as pyo
+    from pyomo.core.base.range import NumericRange
+    from pyomo.core.base.set import SetData
+
+    kind, data = state
+    if kind == "builtin":
+        domain = getattr(pyo, data, None)
+    elif kind == "component":
+        domain = scenario.find_component(data)
+    elif kind == "ranges":
+        domain = pyo.RangeSet(ranges=[
+            NumericRange(_restore_plain_checkpoint_value(start),
+                         _restore_plain_checkpoint_value(end), step, closed)
+            for start, end, step, closed in data
+        ])
+        domain.construct()
+    else:
+        domain = None
+    if not isinstance(domain, SetData):
+        raise CheckpointMismatch(
+            f"The rebuilt scenario '{scenario.name}' cannot restore variable "
+            f"domain {state!r} required by '{var_name}'.")
+    return domain
 
 
 def _snapshot_rebuild_model(scenario):
@@ -648,8 +724,10 @@ def _snapshot_rebuild_model(scenario):
 
     variables = []
     variable_values = []
-    for var in scenario.component_data_objects(Var, descend_into=True,
-                                               active=None):
+    # Canonical traversal keeps each record aligned with its packed value
+    # even when the creator inserts components or indices in a different order.
+    for var in sorted(scenario.component_data_objects(
+            Var, descend_into=True, active=None), key=lambda var: var.name):
         value = _plain_checkpoint_value(
             var.value,
             f"scenario '{scenario.name}', variable '{var.name}' value")
@@ -661,25 +739,20 @@ def _snapshot_rebuild_model(scenario):
         ub = (None if ub_value is None else _plain_checkpoint_value(
             ub_value,
             f"scenario '{scenario.name}', variable '{var.name}' upper bound"))
-        domain_name = getattr(var.domain, "name", None)
-        if domain_name is None:
-            raise TypeError(
-                f"Variable '{var.name}' has a domain without a stable name; "
-                "pyfory-rebuild cannot save it."
-            )
         variables.append((
             var.name, bool(var.fixed), bool(var.stale), lb, ub,
-            str(domain_name),
+            _snapshot_variable_domain(scenario, var),
         ))
         variable_values.append(value)
 
     parameters = []
     parameter_values = []
-    for component in scenario.component_objects(Param, descend_into=True,
-                                                active=None):
+    for component in sorted(scenario.component_objects(
+            Param, descend_into=True, active=None), key=lambda comp: comp.name):
         if not component.mutable:
             continue
-        for index, param in component.items():
+        for index, param in sorted(component.items(),
+                                   key=lambda item: item[1].name):
             safe_index = _safe_index(
                 index,
                 f"scenario '{scenario.name}', mutable Param "
@@ -699,6 +772,8 @@ def _snapshot_rebuild_model(scenario):
         "mutable_params": parameters,
         "mutable_param_values": _pack_checkpoint_values(parameter_values),
         "prox_approx": _prox_approx_snapshot(scenario),
+        "proximal_term_types": dict(getattr(
+            scenario._mpisppy_data, "proximal_term_types", {})),
         # The startup probe runs before the first solve, when this flag has
         # not yet been created on a fresh scenario.
         "solution_available": bool(getattr(
@@ -854,16 +929,6 @@ def restore_rebuild_solve_state(opt, snapshots):
 def _restore_rebuild_model_values(scenario, snapshot):
     """Overlay saved values onto an already rebuilt scenario model."""
     import pyomo.environ as pyo
-    from pyomo.environ import (
-        Binary,
-        Integers,
-        NonNegativeIntegers,
-        NonNegativeReals,
-        NonPositiveIntegers,
-        NonPositiveReals,
-        Reals,
-        UnitInterval,
-    )
 
     if snapshot.get("state_version") != REBUILD_STATE_VERSION:
         raise CheckpointMismatch(
@@ -876,18 +941,6 @@ def _restore_rebuild_model_values(scenario, snapshot):
             f"The pyfory state belongs to scenario "
             f"'{snapshot.get('scenario_name')}', not '{scenario.name}'."
         )
-
-    builtin_domains = {
-        obj.name: obj for obj in (
-            Binary, Integers, NonNegativeIntegers, NonNegativeReals,
-            NonPositiveIntegers, NonPositiveReals, Reals, UnitInterval,
-        )
-    }
-    for name in ("Any", "EmptySet", "NegativeIntegers", "NegativeReals",
-                 "PositiveIntegers", "PositiveReals", "PercentFraction"):
-        domain = getattr(pyo, name, None)
-        if domain is not None and getattr(domain, "name", None) == name:
-            builtin_domains[name] = domain
 
     # Restore mutable Params first. Bound expressions that refer to them then
     # regain their checkpoint values without being replaced by constants.
@@ -923,7 +976,7 @@ def _restore_rebuild_model_values(scenario, snapshot):
             f"The pyfory checkpoint for scenario '{scenario.name}' has "
             "inconsistent variable state."
         )
-    for index_in_snapshot, (name, fixed, stale, lb, ub, domain_name) in \
+    for index_in_snapshot, (name, fixed, stale, lb, ub, domain_state) in \
             enumerate(variable_records):
         value = _unpack_checkpoint_value(packed_variables, index_in_snapshot)
         lb = _restore_plain_checkpoint_value(lb)
@@ -934,21 +987,13 @@ def _restore_rebuild_model_values(scenario, snapshot):
             # attached at the end of Iter0. Its value is applied after that.
             if name.startswith("_mpisppy_model.xsqvar["):
                 pending_variables[name] = (value, fixed, stale, lb, ub,
-                                           domain_name)
+                                           domain_state)
                 continue
             raise CheckpointMismatch(
                 f"The rebuilt scenario '{scenario.name}' has no variable "
                 f"'{name}' recorded by its pyfory checkpoint."
             )
-        domain = builtin_domains.get(domain_name)
-        if domain is None:
-            domain = scenario.find_component(domain_name)
-        if domain is None:
-            raise CheckpointMismatch(
-                f"The rebuilt scenario '{scenario.name}' has no variable "
-                f"domain '{domain_name}' required by '{name}'."
-            )
-        var.domain = domain
+        var.domain = _restore_variable_domain(scenario, name, domain_state)
         current_lb = pyo.value(var.lb, exception=False)
         current_ub = pyo.value(var.ub, exception=False)
         if current_lb != lb:
@@ -972,6 +1017,10 @@ def _replay_prox_approx(opt, scenario, snapshot):
         return {}
     from pyomo.core.expr.numeric_expr import LinearExpression
 
+    from mpisppy.utils.prox_approx import (
+        ProxApproxManagerContinuous,
+        ProxApproxManagerDiscrete,
+    )
     from mpisppy.utils.sputils import is_persistent
 
     managers = getattr(scenario._mpisppy_data, "xsqvar_prox_approx", {})
@@ -985,6 +1034,15 @@ def _replay_prox_approx(opt, scenario, snapshot):
                 f"The rebuilt scenario '{scenario.name}' has no proximal "
                 f"manager for '{var_name}'."
             )
+        expected_class = {
+            "continuous": ProxApproxManagerContinuous,
+            "discrete": ProxApproxManagerDiscrete,
+        }.get(state["kind"])
+        if type(manager) is not expected_class:
+            raise CheckpointMismatch(
+                f"The rebuilt proximal manager for '{var_name}' in scenario "
+                f"'{scenario.name}' does not match saved kind "
+                f"{state['kind']!r}.")
         persistent = (scenario._solver_plugin
                       if hasattr(scenario, "_solver_plugin")
                       and is_persistent(scenario._solver_plugin) else None)
@@ -1053,7 +1111,8 @@ def restore_rebuild_model_state(opt, snapshots, pending=None):
                     f"The rebuilt scenario '{sname}' has no deferred variable "
                     f"'{name}'."
                 )
-            value, fixed, stale, lb, ub, domain_name = state
+            value, fixed, stale, lb, ub, domain_state = state
+            var.domain = _restore_variable_domain(scenario, name, domain_state)
             if fixed:
                 var.fix(value)
             else:
@@ -1689,8 +1748,9 @@ def _clone_rebuild_probe_model(scenario):
 def probe_model_checkpointable(opt, backend=DILL_RELOAD_BACKEND):
     """Probe each local model codec before the run starts writing.
 
-    For pyfory-rebuild, check that the snapshot survives a codec round trip.
-    With NL validation enabled, also check its overlay on a model clone.
+    For pyfory-rebuild, check that the snapshot survives a codec round trip
+    and its overlay on a model clone. With NL validation enabled, also check
+    that the overlay preserves the formulation fingerprint.
     This does not prove that future extension behavior is captured; rebuild
     hooks are checked for encodable state here and their component layout is
     checked on resume.
@@ -1717,11 +1777,13 @@ def probe_model_checkpointable(opt, backend=DILL_RELOAD_BACKEND):
     for extension_name, model_state in extension_state.items():
         try:
             hook_payload = {extension_name: model_state}
-            hook_bytes = _new_rebuild_codec(backend).serialize(hook_payload)
-            hook_restored = _new_rebuild_codec(backend).deserialize(hook_bytes)
+            # Extension model state lives in the pickle leaf, using pickle's
+            # default protocol just like the writer below.
+            hook_bytes = pickle.dumps(hook_payload)
+            hook_restored = pickle.loads(hook_bytes)
             if not _checkpoint_state_equal(hook_restored, hook_payload):
                 raise RuntimeError(
-                    "pyfory changed model state during a fresh-reader "
+                    "pickle changed model state during a fresh-reader "
                     "round trip")
         except Exception as exc:
             failure = RuntimeError(
@@ -1743,17 +1805,17 @@ def probe_model_checkpointable(opt, backend=DILL_RELOAD_BACKEND):
                     "pyfory changed the plain scenario state during a "
                     "fresh-reader round trip")
 
+            # Pyomo's clone is the closest safe startup check for the
+            # overlay: extension hooks may add structure, so the clone
+            # begins with the same configured structure as the scenario.
+            clone = _clone_rebuild_probe_model(scenario)
+            _restore_rebuild_model_values(clone, restored)
+            clone_state = _snapshot_rebuild_model(clone)
+            if not _checkpoint_state_equal(clone_state, restored):
+                raise RuntimeError(
+                    "the decoded snapshot could not be overlaid on a "
+                    "clone of the configured scenario")
             if use_nl_fingerprint:
-                # Pyomo's clone is the closest safe startup check for the
-                # overlay: extension hooks may add structure, so the clone
-                # begins with the same configured structure as the scenario.
-                clone = _clone_rebuild_probe_model(scenario)
-                _restore_rebuild_model_values(clone, restored)
-                clone_state = _snapshot_rebuild_model(clone)
-                if not _checkpoint_state_equal(clone_state, restored):
-                    raise RuntimeError(
-                        "the decoded snapshot could not be overlaid on a "
-                        "clone of the configured scenario")
                 original_fingerprint = _rebuild_model_nl_fingerprint(scenario)
                 clone_fingerprint = _rebuild_model_nl_fingerprint(clone)
                 if clone_fingerprint != original_fingerprint:
@@ -2142,11 +2204,14 @@ def write_checkpoint(opt, ckpt_dir, generation, backend=DILL_RELOAD_BACKEND):
             _publish_generation(opt, ckpt_dir, hub_dir, final_dir,
                                 staging_dir, generation, backend,
                                 write_id=write_id)
-        except Exception:
+        except Exception as publish_error:
             # The manifest still names the previous generation (or nothing),
             # so everything else is garbage; give the disk back now rather
             # than at the next checkpoint point.
-            _sweep_uncommitted_generations(ckpt_dir, hub_dir)
+            try:
+                _sweep_uncommitted_generations(ckpt_dir, hub_dir)
+            except Exception as cleanup_error:
+                raise publish_error from cleanup_error
             raise
 
     return final_dir
@@ -2274,11 +2339,14 @@ def _sweep_uncommitted_generations(ckpt_dir, hub_dir):
         write_id = manifest.get("write_id")
         try:
             keep_copy = _generation_copy_for_manifest(
-                hub_dir, keep, backend, write_id, rank=0)
+                hub_dir, keep, backend, write_id)
         except CheckpointMismatch:
             # Do not delete either candidate if the manifest's committed copy
-            # cannot be identified. The next write must fail with the same
-            # refusal rather than discard the only possibly good generation.
+            # cannot be identified. Dill's best-effort sweep must not prevent
+            # a later checkpoint from replacing damaged data. Rebuild writes
+            # require an unambiguous write identity before proceeding.
+            if not _uses_write_id(backend):
+                return
             raise
     _sweep_stale_generations(hub_dir, keep, keep_copy=keep_copy)
 
@@ -2391,9 +2459,12 @@ def _read_manifest(ckpt_dir, missing_ok=False):
         return json.load(f)
 
 
-def _generation_copy_for_manifest(hub_dir, generation, backend, write_id,
-                                  rank):
-    """Find the final or retiring directory identified by the manifest."""
+def _generation_copy_for_manifest(hub_dir, generation, backend, write_id):
+    """Select one directory using the same publisher metadata on every rank.
+
+    Rank-local leaf validation happens after this choice. A damaged leaf must
+    not send just that rank to a different copy of the generation.
+    """
     if _uses_write_id(backend) and not write_id:
         raise CheckpointMismatch(
             f"The {backend} manifest has no write_id, so its generation "
@@ -2405,27 +2476,34 @@ def _generation_copy_for_manifest(hub_dir, generation, backend, write_id,
     candidates = [path for path in candidates if os.path.isdir(path)]
     matches = []
     for path in candidates:
-        leaf_path = os.path.join(path, _leaf_filename(rank))
+        leaf_path = os.path.join(path, _leaf_filename(0))
         try:
             with open(leaf_path, "rb") as stream:
                 leaf = pickle.load(stream)
         except (OSError, pickle.PickleError, EOFError, AttributeError,
                 ValueError, TypeError):
+            if not _uses_write_id(backend):
+                break
             continue
         if not isinstance(leaf, dict):
+            if not _uses_write_id(backend):
+                break
             continue
         if leaf.get("backend") != backend:
+            # For dill, only a positively identified backend replacement
+            # justifies looking past an existing final directory. An unreadable
+            # or malformed final leaf is not evidence for falling back.
+            if not _uses_write_id(backend) and not _is_rebuild_backend(
+                    leaf.get("backend")):
+                break
             continue
+        if not _uses_write_id(backend):
+            return path
         if _uses_write_id(backend) and \
                 leaf.get("write_id") != write_id:
             continue
         matches.append(path)
 
-    if backend == DILL_RELOAD_BACKEND and len(matches) > 1:
-        # Two dill copies have no write identity. Preserve their historical
-        # final-first behavior; the same-backend ambiguity predates pyfory.
-        final = os.path.join(hub_dir, dirname)
-        return final if final in matches else matches[0]
     if len(matches) != 1:
         reason = "no matching copy" if not matches else "multiple matching copies"
         raise CheckpointMismatch(
@@ -2506,7 +2584,7 @@ def load_checkpoint(opt, ckpt_dir):
     rank = int(opt.cylinder_rank)
     hub_dir = os.path.join(ckpt_dir, HUB_SUBDIR)
     gen_dir = _generation_copy_for_manifest(
-        hub_dir, generation, backend, manifest.get("write_id"), rank)
+        hub_dir, generation, backend, manifest.get("write_id"))
 
     leaf_path = os.path.join(gen_dir, _leaf_filename(rank))
     if not os.path.exists(leaf_path):

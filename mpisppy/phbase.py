@@ -21,7 +21,10 @@ import mpisppy.utils.checkpointing as checkpointing
 import mpisppy.utils.sputils as sputils
 from mpisppy import global_toc
 from mpisppy.utils.linear_surrogate import set_derived_surrogate_rhos
-from mpisppy.utils.prox_approx import ProxApproxManager
+from mpisppy.utils.prox_approx import (
+    ProxApproxManagerContinuous,
+    ProxApproxManagerDiscrete,
+)
 from mpisppy.utils.rho_utils import check_rhos_positive
 
 
@@ -1168,18 +1171,49 @@ class PHBase(mpisppy.spopt.SPOpt):
             if (add_prox):
                 prox_expr = 0.
                 smooth_expr = 0.
+                saved_types = None
+                if hasattr(self, "_checkpoint_rebuild_states"):
+                    saved_types = self._checkpoint_rebuild_states[sname][
+                        "proximal_term_types"]
+                    if set(saved_types) != {
+                            var.name for var in
+                            scenario._mpisppy_data.nonant_indices.values()}:
+                        raise checkpointing.CheckpointMismatch(
+                            f"The saved proximal terms for scenario '{sname}' "
+                            "do not match its nonants.")
+                term_types = {}
+                scenario._mpisppy_data.proximal_term_types = term_types
                 for ndn_i, xvar in scenario._mpisppy_data.nonant_indices.items():
                     # expand (x - xbar)**2 to (x**2 - 2*xbar*x + xbar**2)
                     # x**2 is the only qradratic term, which might be
                     # dealt with differently depending on user-set options
-                    if xvar.is_binary() and (lin_bin_prox or self._prox_approx):
-                        xvarsqrd = xvar
+                    if saved_types is not None:
+                        kind = saved_types[xvar.name]
+                    elif xvar.is_binary() and (lin_bin_prox or self._prox_approx):
+                        kind = "binary"
                     elif self._prox_approx:
-                        xvarsqrd = scenario._mpisppy_model.xsqvar[ndn_i]
-                        scenario._mpisppy_data.xsqvar_prox_approx[ndn_i] = \
-                                ProxApproxManager(scenario, xvar, ndn_i)
+                        kind = "discrete" if xvar.is_integer() else "continuous"
                     else:
+                        kind = "quadratic"
+                    # Integrality may have changed since the original attach.
+                    # Rebuild the saved expression and manager without changing
+                    # the variable's checkpointed domain.
+                    term_types[xvar.name] = kind
+                    if kind == "binary":
+                        xvarsqrd = xvar
+                    elif kind in ("continuous", "discrete") and self._prox_approx:
+                        xvarsqrd = scenario._mpisppy_model.xsqvar[ndn_i]
+                        manager_class = (ProxApproxManagerContinuous
+                                         if kind == "continuous"
+                                         else ProxApproxManagerDiscrete)
+                        scenario._mpisppy_data.xsqvar_prox_approx[ndn_i] = \
+                                manager_class(scenario, xvar, ndn_i)
+                    elif kind == "quadratic":
                         xvarsqrd = xvar**2
+                    else:
+                        raise checkpointing.CheckpointMismatch(
+                            f"Cannot rebuild proximal term {kind!r} for "
+                            f"'{xvar.name}' in scenario '{sname}'.")
                     prox_expr += (scenario._mpisppy_model.rho[ndn_i] / 2.0) * \
                                  (xvarsqrd - 2.0 * xbars[ndn_i] * xvar + xbars[ndn_i]**2)
 
