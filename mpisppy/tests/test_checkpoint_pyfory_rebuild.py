@@ -786,7 +786,7 @@ class TestRebuildVariableDomains(unittest.TestCase):
 
         model = self.scenario(lambda m: pyo.Set(initialize=[1, 3]))
         opt = types.SimpleNamespace(
-            options={"checkpoint_nl_fingerprint": False}, cylinder_rank=0,
+            options={"disable_checkpoint_nl_fingerprint": True}, cylinder_rank=0,
             n_proc=1, local_scenarios={"scenario": model})
         with self.assertRaisesRegex(RuntimeError, "unsupported anonymous domain"):
             checkpointing.probe_model_checkpointable(
@@ -797,7 +797,7 @@ class TestRebuildVariableDomains(unittest.TestCase):
 
         model = self.scenario(lambda m: pyo.RangeSet(0, 5))
         opt = types.SimpleNamespace(
-            options={"checkpoint_nl_fingerprint": False}, cylinder_rank=0,
+            options={"disable_checkpoint_nl_fingerprint": True}, cylinder_rank=0,
             n_proc=1, local_scenarios={"scenario": model})
         checkpointing.probe_model_checkpointable(
             opt, checkpointing.PYFORY_REBUILD_BACKEND)
@@ -905,7 +905,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                         checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
                         checkpoint_structural_cfg={
                             "model": "domain-suffix", "domain": domain_kind},
-                        checkpoint_nl_fingerprint=domain_kind == "dual_both",
+                        disable_checkpoint_nl_fingerprint=domain_kind != "dual_both",
                         # The IMPORT suffix is populated by a file-based LP solve.
                         solver_name=solver_name.replace("_persistent", ""),
                         linearize_proximal_terms=True)
@@ -969,7 +969,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                   "rb") as stream:
             leaf = pickle.load(stream)
         self.assertEqual(leaf["write_id"], manifest["write_id"])
-        self.assertNotIn("nl_fingerprint_files", leaf)
+        self.assertEqual(set(leaf["nl_fingerprint_files"]), set(SCENARIO_NAMES))
         self.assertTrue(all(name.endswith(".fory")
                             for name in leaf["model_files"].values()))
 
@@ -1451,17 +1451,15 @@ class TestRebuildNLFingerprint(unittest.TestCase):
         self.assertNotEqual(
             digest, checkpointing._rebuild_model_nl_fingerprint(model))
 
-    def test_option_requires_rebuild_and_rejects_component_cache(self):
+    def test_default_validation_does_not_require_rebuild_backend(self):
         options = {
             "checkpoint_structural_cfg": {},
             "checkpoint_backend": checkpointing.PYFORY_REBUILD_BACKEND,
-            "checkpoint_nl_fingerprint": True,
         }
         checkpointing.require_checkpoint_structural_cfg(options)
 
         options["checkpoint_backend"] = checkpointing.DILL_RELOAD_BACKEND
-        with self.assertRaisesRegex(RuntimeError, "requires the pyfory-rebuild"):
-            checkpointing.require_checkpoint_structural_cfg(options)
+        checkpointing.require_checkpoint_structural_cfg(options)
 
 
 
@@ -1484,7 +1482,6 @@ class TestPyforyRebuildNLFingerprint(unittest.TestCase):
             max_iters,
             ckpt_dir=self.ckpt_dir,
             checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
-            checkpoint_nl_fingerprint=True,
             **overrides,
         )
 
@@ -1506,7 +1503,7 @@ class TestPyforyRebuildNLFingerprint(unittest.TestCase):
                   "rb") as stream:
             return generation_dir, pickle.load(stream)
 
-    def test_hash_files_are_published_and_saved_method_drives_fresh_resume(self):
+    def test_hash_files_are_published_and_validated_by_default_on_fresh_resume(self):
         writer = self._write_checkpoint()
         generation_dir, leaf = self._read_leaf()
         expected_files = {
@@ -1534,13 +1531,12 @@ class TestPyforyRebuildNLFingerprint(unittest.TestCase):
         self.assertEqual(loaded_leaf["nl_fingerprints"], expected_digests)
         self.assertEqual(set(snapshots), set(writer.local_scenarios))
 
-        # The runtime flag is off in the child. Restore must still validate by
-        # the method saved in the checkpoint leaf.
+        # No validation flag is needed in either the writer or the child.
         out_path = os.path.join(self._tmp.name, "nl-resumed.json")
         call_args = json.dumps([
             self.ckpt_dir, 0, out_path,
             checkpointing.PYFORY_REBUILD_BACKEND,
-            {"checkpoint_nl_fingerprint": False},
+            {},
         ])
         result = subprocess.run(
             [sys.executable, "-c",
@@ -1555,6 +1551,42 @@ class TestPyforyRebuildNLFingerprint(unittest.TestCase):
             resumed = json.load(stream)
         self.assertTrue(resumed["resumed"])
         self.assertEqual(resumed["resume_iteration"], 1)
+
+    def test_opt_out_skips_hash_writes_and_requires_opt_out_on_resume(self):
+        writer = _make_ph(self._options(
+            1, disable_checkpoint_nl_fingerprint=True))
+        with mock.patch.object(checkpointing, "_rebuild_model_nl_fingerprint",
+                               side_effect=AssertionError("NL hashing disabled")):
+            writer.ph_main()
+        generation_dir, leaf = self._read_leaf()
+        self.assertNotIn("model_fingerprint_method", leaf)
+        self.assertNotIn("nl_fingerprint_files", leaf)
+        self.assertFalse(any(name.endswith(".nl.sha256")
+                             for name in os.listdir(generation_dir)))
+        reader = _make_ph(self._options(0, resume_from=self.ckpt_dir))
+        with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
+                                    "has no NL fingerprint"):
+            checkpointing.load_checkpoint(reader, self.ckpt_dir)
+        reader.options["disable_checkpoint_nl_fingerprint"] = True
+        with mock.patch.object(checkpointing, "_rebuild_model_nl_fingerprint",
+                               side_effect=AssertionError("NL hashing disabled")):
+            reader.PH_Prep()
+            reader.Iter0()
+        self.assertEqual(_flat_snapshot(reader), _flat_snapshot(writer))
+
+    def test_opt_out_skips_saved_hash_files_on_resume(self):
+        writer = self._write_checkpoint()
+        generation_dir, leaf = self._read_leaf()
+        for filename in leaf["nl_fingerprint_files"].values():
+            os.unlink(os.path.join(generation_dir, filename))
+        reader = _make_ph(self._options(
+            0, resume_from=self.ckpt_dir,
+            disable_checkpoint_nl_fingerprint=True))
+        with mock.patch.object(checkpointing, "_rebuild_model_nl_fingerprint",
+                               side_effect=AssertionError("NL hashing disabled")):
+            reader.PH_Prep()
+            reader.Iter0()
+        self.assertEqual(_flat_snapshot(reader), _flat_snapshot(writer))
 
     def test_missing_malformed_and_misnamed_hash_files_are_refused(self):
         writer = self._write_checkpoint()
@@ -1598,6 +1630,14 @@ class TestPyforyRebuildNLFingerprint(unittest.TestCase):
         objective.set_value(objective_expr + 1)
         with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
                                     "NL formulation.*does not match"):
+            checkpointing.validate_rebuild_model_state(
+                writer, snapshots,
+                fingerprint_method=leaf["model_fingerprint_method"],
+                nl_fingerprints=leaf["nl_fingerprints"])
+
+        writer.options["disable_checkpoint_nl_fingerprint"] = True
+        with mock.patch.object(checkpointing, "_rebuild_model_nl_fingerprint",
+                               side_effect=AssertionError("NL hashing disabled")):
             checkpointing.validate_rebuild_model_state(
                 writer, snapshots,
                 fingerprint_method=leaf["model_fingerprint_method"],

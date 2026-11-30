@@ -127,7 +127,7 @@ NON_STRUCTURAL_CFG_KEYS = frozenset({
     # what problem the checkpoint describes.
     "checkpoint_dir", "checkpoint_backend", "checkpoint_every_iterations",
     "checkpoint_before_seconds",
-    "checkpoint_nl_fingerprint",
+    "disable_checkpoint_nl_fingerprint",
     "resume_from",
     # Display, logging and output destinations.
     "verbose", "display_progress", "display_timing",
@@ -239,12 +239,6 @@ def require_checkpoint_structural_cfg(options):
             "options['checkpoint_structural_cfg'] to describe the model "
             "creator and its structural inputs. The generic-cylinder path "
             "sets it automatically.")
-    if options.get("checkpoint_nl_fingerprint", False):
-        if not _is_rebuild_backend(options.get(
-                "checkpoint_backend", DILL_RELOAD_BACKEND)):
-            raise RuntimeError(
-                "checkpoint_nl_fingerprint requires the pyfory-rebuild "
-                "checkpoint backend.")
     if not isinstance(options["checkpoint_structural_cfg"], dict):
         raise RuntimeError(
             "options['checkpoint_structural_cfg'] must be a dict of stable "
@@ -917,7 +911,8 @@ def validate_rebuild_model_state(
             f"fingerprint method {fingerprint_method!r}.")
     for sname, scenario in opt.local_scenarios.items():
         snapshot = snapshots[sname]
-        if fingerprint_method == NL_FINGERPRINT_METHOD:
+        if fingerprint_method == NL_FINGERPRINT_METHOD and not getattr(
+                opt, "options", {}).get("disable_checkpoint_nl_fingerprint", False):
             expected = (nl_fingerprints or {}).get(sname)
             if not isinstance(expected, str) or not re.fullmatch(
                     r"[0-9a-f]{64}", expected):
@@ -1843,8 +1838,8 @@ def probe_model_checkpointable(opt, backend=DILL_RELOAD_BACKEND):
     if not _is_rebuild_backend(backend):
         raise ValueError(f"Unknown checkpoint backend '{backend}'.")
 
-    use_nl_fingerprint = bool(opt.options.get(
-        "checkpoint_nl_fingerprint", False))
+    use_nl_fingerprint = not opt.options.get(
+        "disable_checkpoint_nl_fingerprint", False)
     failure = None
     extension_state = {}
     try:
@@ -2231,7 +2226,7 @@ def write_checkpoint(opt, ckpt_dir, generation, backend=DILL_RELOAD_BACKEND):
         nl_hash_files = {
             sname: _nl_fingerprint_filename(rank, sname)
             for sname in opt.local_scenarios
-        } if opt.options.get("checkpoint_nl_fingerprint", False) and \
+        } if not opt.options.get("disable_checkpoint_nl_fingerprint", False) and \
             _is_rebuild_backend(backend) else {}
         model_files = _write_models(opt, staging_dir, rank, backend,
                                     write_id=write_id)
@@ -2255,7 +2250,7 @@ def write_checkpoint(opt, ckpt_dir, generation, backend=DILL_RELOAD_BACKEND):
         if _uses_write_id(backend):
             leaf["write_id"] = write_id
         if _is_rebuild_backend(backend):
-            if opt.options.get("checkpoint_nl_fingerprint", False):
+            if not opt.options.get("disable_checkpoint_nl_fingerprint", False):
                 leaf["model_fingerprint_method"] = NL_FINGERPRINT_METHOD
                 leaf["nl_fingerprint_files"] = nl_hash_files
             leaf["extension_model_state"] = gather_extension_model_state(opt)
@@ -2467,8 +2462,8 @@ def _write_models(opt, staging_dir, rank, backend, write_id=None):
     require_backend_dependency(backend)
     use_nl_fingerprint = bool(
         _is_rebuild_backend(backend) and
-        (getattr(opt, "options", None) or {}).get(
-            "checkpoint_nl_fingerprint", False))
+        not (getattr(opt, "options", None) or {}).get(
+            "disable_checkpoint_nl_fingerprint", False))
     model_files = {}
     for sname, s in opt.local_scenarios.items():
         fname = _model_filename(rank, sname, backend)
@@ -2739,7 +2734,12 @@ def load_checkpoint(opt, ckpt_dir):
             raise CheckpointMismatch(
                 f"The checkpoint state '{leaf_path}' has unsupported model "
                 f"fingerprint method {fingerprint_method!r}.")
-        if fingerprint_method == NL_FINGERPRINT_METHOD:
+        if not opt.options.get("disable_checkpoint_nl_fingerprint", False):
+            if fingerprint_method is None:
+                raise CheckpointMismatch(
+                    f"The checkpoint state '{leaf_path}' has no NL "
+                    "fingerprint. Use --disable-checkpoint-nl-fingerprint "
+                    "to resume without NL formulation validation.")
             expected_nl_files = {
                 sname: _nl_fingerprint_filename(rank, sname)
                 for sname in opt.local_scenarios

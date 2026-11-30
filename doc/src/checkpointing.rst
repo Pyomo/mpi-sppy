@@ -108,10 +108,12 @@ There are seven, and they are the whole interface:
    between checkpoint and resume, and every attached extension must explicitly
    implement the model-state rebuild hooks. See `pyfory-rebuild`_.
 
-``--checkpoint-nl-fingerprint``
-   For ``pyfory-rebuild``, save a SHA-256 digest of each scenario's active NL
-   solver formulation and compare it after rebuilding on resume. The method is
-   saved with the checkpoint, so resume follows the saved method.
+``--disable-checkpoint-nl-fingerprint``
+   For ``pyfory-rebuild``, skip saving and validating the SHA-256 digest of each
+   scenario's active NL solver formulation. By default, the digest is saved
+   and compared after rebuilding on resume. The opt-out also skips validation
+   of hashes already saved in a checkpoint. A checkpoint written with this
+   option requires the option again on resume because it has no NL hashes.
 
 pyfory-rebuild
 ~~~~~~~~~~~~~~
@@ -155,7 +157,9 @@ model after restoration. It does not fingerprint the full Pyomo model graph.
 Before restoring indexed PH state, it checks that each nonant's node and
 index still refer to the saved variable name. Reordered nonants are refused.
 
-``--checkpoint-nl-fingerprint`` stores one ``.nl.sha256`` file per scenario.
+By default, the backend stores one ``.nl.sha256`` file per scenario and
+validates it on resume. ``--disable-checkpoint-nl-fingerprint`` skips this
+check while retaining the state snapshot and nonant mapping checks.
 The digest covers Pyomo's active NL solver formulation, written with sorted
 symbols and symbolic labels. This check can miss changes to inactive
 components, Sets that do not affect active expressions, unused named
