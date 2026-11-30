@@ -576,6 +576,71 @@ def _prox_cut_owner_and_index(key):
     return tuple(key[:-1]), int(key[-1])
 
 
+def _snapshot_rebuild_suffixes(scenario):
+    """Save exportable suffix values with keys belonging to this scenario."""
+    from pyomo.environ import Suffix
+
+    state = {}
+    for suffix in scenario.component_objects(Suffix, descend_into=True,
+                                              active=None):
+        if not suffix.export_enabled():
+            continue
+        entries = []
+        for key, value in suffix.items():
+            # None denotes a default; the empty name denotes the model itself.
+            if key is None:
+                name = None
+            elif key is scenario:
+                name = ""
+            else:
+                name = getattr(key, "name", None)
+                if not isinstance(name, str) or \
+                        scenario.find_component(name) is not key:
+                    raise TypeError(
+                        f"Suffix '{suffix.name}' in scenario '{scenario.name}' "
+                        "has an unsupported key; pyfory-rebuild requires "
+                        "None or a component belonging to the scenario.")
+            entries.append((name, _plain_checkpoint_value(
+                value, f"scenario '{scenario.name}', suffix '{suffix.name}', "
+                f"key {name!r}")))
+        state[suffix.name] = sorted(
+            entries, key=lambda entry: (entry[0] is not None, entry[0]))
+    return state
+
+
+def _restore_rebuild_suffixes(scenario, snapshot, allow_pending=False):
+    """Restore exportable suffixes, deferring PH keys until cuts are rebuilt."""
+    from pyomo.environ import Suffix
+
+    for name, entries in snapshot["suffixes"].items():
+        suffix = scenario.find_component(name)
+        if not isinstance(suffix, Suffix) or not suffix.export_enabled():
+            raise CheckpointMismatch(
+                f"The rebuilt scenario '{scenario.name}' has no exportable "
+                f"suffix '{name}' recorded by its pyfory checkpoint.")
+        # Replace the contents, including defaults and container entries;
+        # set_value() would expand an indexed component key into its members.
+        suffix.clear()
+        for key_name, value in entries:
+            if key_name is None:
+                key = None
+            elif key_name == "":
+                key = scenario
+            else:
+                key = scenario.find_component(key_name)
+                if key is None:
+                    if allow_pending and any(
+                            key_name == component or
+                            key_name.startswith(component + "[")
+                            for component in ("_mpisppy_model.xsqvar",
+                                              "_mpisppy_model.xsqvar_cuts")):
+                        continue
+                    raise CheckpointMismatch(
+                        f"The rebuilt scenario '{scenario.name}' has no "
+                        f"component '{key_name}' required by suffix '{name}'.")
+            suffix[key] = _restore_plain_checkpoint_value(value)
+
+
 def _prox_approx_snapshot(scenario):
     """Store PH's proximal cuts and their manager bookkeeping."""
     from mpisppy.utils.prox_approx import (
@@ -771,6 +836,7 @@ def _snapshot_rebuild_model(scenario):
         "variable_values": _pack_checkpoint_values(variable_values),
         "mutable_params": parameters,
         "mutable_param_values": _pack_checkpoint_values(parameter_values),
+        "suffixes": _snapshot_rebuild_suffixes(scenario),
         "prox_approx": _prox_approx_snapshot(scenario),
         "proximal_term_types": dict(getattr(
             scenario._mpisppy_data, "proximal_term_types", {})),
@@ -1007,6 +1073,7 @@ def _restore_rebuild_model_values(scenario, snapshot):
             var.set_value(value, skip_validation=True)
         var.stale = stale
 
+    _restore_rebuild_suffixes(scenario, snapshot, allow_pending=True)
     return pending_variables
 
 
@@ -1121,6 +1188,7 @@ def restore_rebuild_model_state(opt, snapshots, pending=None):
             var.setub(ub)
             var.stale = stale
         _replay_prox_approx(opt, scenario, snapshot)
+        _restore_rebuild_suffixes(scenario, snapshot)
         if _component_layout(scenario) != snapshot["component_layout"]:
             raise CheckpointMismatch(
                 f"The rebuilt scenario '{sname}' does not have the same "
@@ -1810,6 +1878,7 @@ def probe_model_checkpointable(opt, backend=DILL_RELOAD_BACKEND):
             # begins with the same configured structure as the scenario.
             clone = _clone_rebuild_probe_model(scenario)
             _restore_rebuild_model_values(clone, restored)
+            _restore_rebuild_suffixes(clone, restored)
             clone_state = _snapshot_rebuild_model(clone)
             if not _checkpoint_state_equal(clone_state, restored):
                 raise RuntimeError(

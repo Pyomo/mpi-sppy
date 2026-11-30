@@ -135,6 +135,11 @@ numeric RangeSets. Other anonymous domains are refused during the startup
 probe, which checks snapshot restoration even without NL fingerprinting.
 Solver-populated ``IMPORT`` Suffix entries are not restored or counted as
 model structure; the Suffix declarations are still checked on resume.
+``EXPORT`` and ``IMPORT_EXPORT`` Suffix entries are saved and restored by
+component name, including entries for PH's proximal cuts. Keys must be model
+components or ``None`` (a default entry), and values must be supported plain
+scalars. Unsupported entries are refused when probed or written. Local
+transformation Suffixes remain the responsibility of extension rebuild hooks.
 
 Extensions are refused unless they set ``checkpoint_rebuild_safe = True`` and
 implement ``checkpoint_model_state()`` and

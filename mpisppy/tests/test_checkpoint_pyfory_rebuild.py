@@ -90,7 +90,9 @@ def _domain_suffix_scenario(sname, domain_kind):
         model.x.domain = pyo.Boolean
     else:
         model.x.domain = pyo.Reals
-        model.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
+        model.dual = pyo.Suffix(direction=(
+            pyo.Suffix.IMPORT_EXPORT if domain_kind == "dual_both"
+            else pyo.Suffix.IMPORT))
     return model
 
 
@@ -563,6 +565,97 @@ class TestRebuildSuffixLayout(unittest.TestCase):
 
 
 @unittest.skipUnless(checkpointing.pyfory_available, "pyfory is required")
+class TestRebuildSuffixState(unittest.TestCase):
+    @staticmethod
+    def scenario(direction):
+        import pyomo.environ as pyo
+
+        model = pyo.ConcreteModel(name="scenario")
+        model.x = pyo.Var([1, 2], initialize=0)
+        model.block = pyo.Block()
+        model.block.row = pyo.Constraint(expr=model.x[1] >= 0)
+        model.block.state = pyo.Suffix(direction=direction)
+        model._mpisppy_data = types.SimpleNamespace(
+            inner_bound=None, outer_bound=None)
+        return model
+
+    def test_exportable_entries_restore_keys_values_and_remove_stale_entries(self):
+        import pyomo.environ as pyo
+
+        for direction in (pyo.Suffix.EXPORT, pyo.Suffix.IMPORT_EXPORT):
+            with self.subTest(direction=direction):
+                model = self.scenario(direction)
+                rebuilt = model.clone()
+                suffix = model.block.state
+                suffix[None] = 0.5
+                suffix[model] = 1
+                suffix[model.x] = 2
+                suffix[model.x[1]] = 3.5
+                suffix[model.block.row] = -4.5
+                snapshot = checkpointing._snapshot_rebuild_model(model)
+                snapshot = checkpointing._new_fory().deserialize(
+                    checkpointing._new_fory().serialize(snapshot))
+                rebuilt.block.state[rebuilt.x[2]] = 99
+                checkpointing._restore_rebuild_model_values(rebuilt, snapshot)
+                self.assertEqual(len(rebuilt.block.state), 5)
+                for key, value in ((None, 0.5), (rebuilt, 1), (rebuilt.x, 2),
+                                   (rebuilt.x[1], 3.5),
+                                   (rebuilt.block.row, -4.5)):
+                    self.assertEqual(rebuilt.block.state[key], value)
+                self.assertNotIn(rebuilt.x[2], rebuilt.block.state)
+                opt = types.SimpleNamespace(local_scenarios={"scenario": rebuilt})
+                checkpointing.validate_rebuild_model_state(
+                    opt, {"scenario": snapshot})
+                # Equal entry counts must not hide a changed solver input.
+                rebuilt.block.state[rebuilt.block.row] = 9
+                with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
+                                            "suffixes"):
+                    checkpointing.validate_rebuild_model_state(
+                        opt, {"scenario": snapshot})
+
+    def test_probe_rejects_unsupported_suffix_keys_and_values(self):
+        import pyomo.environ as pyo
+
+        foreign = self.scenario(pyo.Suffix.EXPORT)
+        for key_kind, value in (("foreign", 1), ("object", 1),
+                                ("local", [1, 2])):
+            with self.subTest(key=key_kind, value=value):
+                model = self.scenario(pyo.Suffix.IMPORT_EXPORT)
+                key = {"foreign": foreign.x[1], "object": object(),
+                       "local": model.x[1]}[key_kind]
+                model.block.state[key] = value
+                opt = types.SimpleNamespace(
+                    options={}, cylinder_rank=0, n_proc=1,
+                    local_scenarios={"scenario": model})
+                with self.assertRaisesRegex(RuntimeError, "[Ss]uffix.*block.state"):
+                    checkpointing.probe_model_checkpointable(
+                        opt, checkpointing.PYFORY_REBUILD_BACKEND)
+
+    def test_deferred_ph_keys_must_exist_after_replay(self):
+        import pyomo.environ as pyo
+
+        model = self.scenario(pyo.Suffix.IMPORT_EXPORT)
+        model._mpisppy_model = pyo.Block()
+        snapshot = checkpointing._snapshot_rebuild_model(model)
+        key = "_mpisppy_model.xsqvar_cuts[ROOT,0,1]"
+        snapshot["suffixes"]["block.state"] = [(key, 2.5)]
+        checkpointing._restore_rebuild_model_values(model, snapshot)
+        self.assertEqual(len(model.block.state), 0)
+        with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
+                                    "required by suffix 'block.state'"):
+            checkpointing._restore_rebuild_suffixes(model, snapshot)
+        model._mpisppy_model.xsqvar_cuts = pyo.Constraint(pyo.Any)
+        model._mpisppy_model.xsqvar_cuts["ROOT", 0, 1] = \
+            model.x[1] >= 0
+        checkpointing._restore_rebuild_suffixes(model, snapshot)
+        self.assertEqual(model.block.state[model.find_component(key)], 2.5)
+        snapshot["suffixes"]["block.state"] = [("missing_component", 1)]
+        with self.assertRaisesRegex(checkpointing.CheckpointMismatch,
+                                    "missing_component"):
+            checkpointing._restore_rebuild_model_values(model, snapshot)
+
+
+@unittest.skipUnless(checkpointing.pyfory_available, "pyfory is required")
 class TestRebuildVariableDomains(unittest.TestCase):
     @staticmethod
     def scenario(domain):
@@ -726,7 +819,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
         from mpisppy.opt.ph import PH
         from mpisppy.tests.test_checkpoint import solver_name
 
-        for domain_kind in ("range", "boolean", "dual"):
+        for domain_kind in ("range", "boolean", "dual", "dual_both"):
             with self.subTest(domain=domain_kind), \
                     tempfile.TemporaryDirectory() as ckpt_dir:
                 def make(resume=False):
@@ -737,6 +830,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                         checkpoint_backend=checkpointing.PYFORY_REBUILD_BACKEND,
                         checkpoint_structural_cfg={
                             "model": "domain-suffix", "domain": domain_kind},
+                        checkpoint_nl_fingerprint=domain_kind == "dual_both",
                         # The IMPORT suffix is populated by a file-based LP solve.
                         solver_name=solver_name.replace("_persistent", ""),
                         linearize_proximal_terms=True)
@@ -747,7 +841,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
 
                 writer = make()
                 writer.ph_main(finalize=False)
-                if domain_kind == "dual":
+                if domain_kind in ("dual", "dual_both"):
                     self.assertTrue(all(len(s.dual) > 0
                                         for s in writer.local_scenarios.values()))
                 resumed = make(resume=True)
@@ -757,6 +851,16 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                 if domain_kind == "dual":
                     self.assertTrue(all(len(s.dual) == 0
                                         for s in resumed.local_scenarios.values()))
+                elif domain_kind == "dual_both":
+                    for sname, model in resumed.local_scenarios.items():
+                        saved = writer.local_scenarios[sname].dual
+                        self.assertEqual(
+                            {key.name: value for key, value in model.dual.items()},
+                            {key.name: value for key, value in saved.items()})
+                        self.assertTrue(any(key.name.startswith(
+                            "_mpisppy_model.xsqvar_cuts[") for key in model.dual))
+                        for key in model.dual:
+                            self.assertIs(model.find_component(key.name), key)
                 # A subsequent solve must accept the restored domains/suffixes.
                 resumed.options["PHIterLimit"] = 1
                 resumed.iterk_loop()
