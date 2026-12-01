@@ -101,7 +101,8 @@ def _load_native_worker(mpi, comm, max_interval, package_file):
         raise RuntimeError(
             "MPISPPY_MPI_PROGRESS_THREAD=1 requires the native MPI progress "
             "extension; install mpi-sppy from source with mpi4py and a matching "
-            "MPI compiler"
+            "MPI compiler; see "
+            "https://mpi-sppy.readthedocs.io/en/latest/install_mpi.html"
         )
     try:
         worker = importlib.import_module(module_name)

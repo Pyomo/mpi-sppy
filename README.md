@@ -59,7 +59,7 @@ Here are two methods that seem to work well for installation, at least when cons
 2. If you already have an existing version of MPI, it may be better compile mpi4py against it.
    This can be done by installing mpi4py though pip.
    ```
-   pip install mpi4py
+   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
    ```
 3. It is also possible to automate mpi4py installation through pip as an optional dependency when
    installing mpi-sppy from pip or from source by adding the `[mpi]` extras flag.
@@ -70,11 +70,15 @@ Here are two methods that seem to work well for installation, at least when cons
    If you plan to run the tests or contribute, use `pip install -e ".[mpi,dev]"`
    instead to also get every optional feature package plus the test,
    documentation, and linting tools (the docs describe all of the extras).
+4. For multi-node runs from a checkout on Linux or macOS, build mpi4py and the
+   native MPI progress worker with the same MPI compiler in your virtualenv:
+   ```shell
+   python -m pip install "setuptools>=68" wheel
+   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
+   CC=mpicc python -m pip install --no-build-isolation -e ".[mpi]"
+   ```
 
-To build the native MPI progress worker in an editable install on Linux or
-macOS, install mpi4py first, then run
-`CC=mpicc python -m pip install --no-build-isolation -e .`. When mpi4py and a
-matching MPI compiler are available, the extension is installed in that
+When the MPI compiler probe succeeds, the extension is installed in that
 virtualenv, even when several virtualenvs share the same checkout. MPI installs
 remain usable without the extension for single-node wheels, including on Windows.
 Multi-node wheels require either the mpi-sppy progress worker or MVAPICH native

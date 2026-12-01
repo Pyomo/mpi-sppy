@@ -14,7 +14,7 @@ Here are two methods that seem to work well for installation, at least when cons
   
 #. If you already have an existing version of MPI, it may be better compile mpi4py against it. This can be done by installing mpi4py through pip.
 
-   * ``pip install mpi4py``
+   * ``CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py``
 
 #. It is also possible to automate mpi4py installation through pip  as an optional dependency when installing mpi-sppy from pip or from source by adding the `[mpi]` extras flag.
 
@@ -36,10 +36,22 @@ Make an sdist from the checkout, then install it in an MPI virtualenv::
 
    python -m pip install build
    python -m build --sdist
-   python -m pip install "setuptools>=68" wheel mpi4py
+   python -m pip install "setuptools>=68" wheel
+   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
    CC=mpicc python -m pip install --no-build-isolation --no-cache-dir dist/mpi_sppy-*.tar.gz
 
-Select the ``mpicc`` that matches the MPI implementation used by ``mpi4py``.
+To install a PyPI release with the worker, force pip to build from its source
+distribution rather than selecting the pure Python wheel::
+
+   python -m pip install "setuptools>=68" wheel
+   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
+   CC=mpicc python -m pip install --no-build-isolation --no-binary=mpi-sppy "mpi-sppy[mpi]"
+
+If mpi-sppy is already installed in the virtualenv, add ``--force-reinstall``
+to the mpi-sppy install command.
+
+Select the ``mpicc`` for the MPI implementation you intend to use, and use it
+for both the ``mpi4py`` and mpi-sppy builds.
 Install the sdist separately in each virtualenv when using multiple MPI
 implementations. Each pip build then has a fresh source directory and produces
 an extension linked to that virtualenv's MPI stack. An editable install also
