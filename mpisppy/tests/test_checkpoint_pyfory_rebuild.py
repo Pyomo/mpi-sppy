@@ -22,6 +22,16 @@ from collections import namedtuple
 from unittest import mock
 
 import numpy as np
+import pyomo
+
+if pyomo.__version__ == "6.11.0":
+    from pyomo.common.collections.component_map import ComponentMap
+    from pyomo.core.base.set import FiniteScalarRangeSet, InfiniteScalarRangeSet
+
+    # Pyomo 6.11.0 inherits a base-class hash rule without checking concrete
+    # class hashability as in 6.10.1 - this is a temporary test workaround.
+    ComponentMap.hasher.hashable(FiniteScalarRangeSet, False)
+    ComponentMap.hasher.hashable(InfiniteScalarRangeSet, False)
 
 import mpisppy.utils.checkpointing as checkpointing
 from mpisppy.extensions.checkpointer import Checkpointer
