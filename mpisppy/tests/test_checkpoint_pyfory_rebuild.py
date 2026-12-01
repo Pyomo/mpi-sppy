@@ -35,7 +35,7 @@ if pyomo.__version__ == "6.11.0":
 
 import mpisppy.utils.checkpointing as checkpointing
 from mpisppy.extensions.checkpointer import Checkpointer
-from mpisppy.extensions.extension import Extension
+from mpisppy.extensions.extension import Extension, RebuildSafeNoModelChanges
 from mpisppy.tests.test_checkpoint import (
     SCENARIO_NAMES,
     CheckpointPayloadExtension,
@@ -104,6 +104,28 @@ def _domain_suffix_scenario(sname, domain_kind):
             pyo.Suffix.IMPORT_EXPORT if domain_kind == "dual_both"
             else pyo.Suffix.IMPORT))
     return model
+
+
+class _SeedDualSuffixes(RebuildSafeNoModelChanges):
+    """Give suffix checkpoint tests stable values across solver interfaces."""
+
+    def enditer(self):
+        for scenario in self.opt.local_scenarios.values():
+            dual = getattr(scenario, "dual", None)
+            if dual is None:
+                continue
+            dual[scenario.minimum] = -123.0
+            cuts = scenario._mpisppy_model.xsqvar_cuts
+            cut = next(iter(cuts.values()), None)
+            if cut is not None:
+                dual[cut] = -456.0
+
+    def checkpoint_state(self):
+        return None
+
+    def restore_state(self, state):
+        if state is not None:
+            raise ValueError("_SeedDualSuffixes has no extension state")
 
 
 @unittest.skipUnless(checkpointing.pyfory_available and solver_available,
@@ -1014,6 +1036,7 @@ class TestPyforyRebuildBackend(unittest.TestCase):
 
     def test_import_suffix_and_anonymous_domains_resume_after_solving(self):
         from mpisppy.opt.ph import PH
+        from mpisppy.extensions.extension import MultiExtension
         from mpisppy.tests.test_checkpoint import solver_name
 
         for domain_kind in ("range", "boolean", "dual", "dual_both"):
@@ -1032,10 +1055,14 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                         solver_name=(solver_name if solver_name == "cplex_persistent"
                                      else solver_name.replace("_persistent", "")),
                         linearize_proximal_terms=True)
+                    ext_classes = [_SeedDualSuffixes]
+                    if not resume:
+                        ext_classes.insert(0, Checkpointer)
                     return PH(
                         options, SCENARIO_NAMES, _domain_suffix_scenario,
                         scenario_creator_kwargs={"domain_kind": domain_kind},
-                        extensions=None if resume else Checkpointer)
+                        extensions=MultiExtension,
+                        extension_kwargs={"ext_classes": ext_classes})
 
                 writer = make()
                 writer.ph_main(finalize=False)
