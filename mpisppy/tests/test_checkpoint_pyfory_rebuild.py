@@ -1018,8 +1018,9 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                         checkpoint_structural_cfg={
                             "model": "domain-suffix", "domain": domain_kind},
                         disable_checkpoint_nl_fingerprint=domain_kind != "dual_both",
-                        # The IMPORT suffix is populated by a file-based LP solve.
-                        solver_name=solver_name.replace("_persistent", ""),
+                        # Keep CPLEX's Python API; CI has no CPLEX executable.
+                        solver_name=(solver_name if solver_name == "cplex_persistent"
+                                     else solver_name.replace("_persistent", "")),
                         linearize_proximal_terms=True)
                     return PH(
                         options, SCENARIO_NAMES, _domain_suffix_scenario,
