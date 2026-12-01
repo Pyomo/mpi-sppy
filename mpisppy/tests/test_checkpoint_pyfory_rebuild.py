@@ -1035,8 +1035,8 @@ class TestPyforyRebuildBackend(unittest.TestCase):
                               failures[0][0])
 
     def test_import_suffix_and_anonymous_domains_resume_after_solving(self):
-        from mpisppy.opt.ph import PH
         from mpisppy.extensions.extension import MultiExtension
+        from mpisppy.opt.ph import PH
         from mpisppy.tests.test_checkpoint import solver_name
 
         for domain_kind in ("range", "boolean", "dual", "dual_both"):
