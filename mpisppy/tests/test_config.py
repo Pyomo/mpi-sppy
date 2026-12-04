@@ -511,6 +511,34 @@ class TestConfigChecker(unittest.TestCase):
         cfg = self._make_rho_cfg(rc_fixer=True, reduced_costs=True)
         cfg.checker()
 
+    def _make_grad_rho_cfg(self, eval_at_xhat, xhat_spokes=()):
+        cfg = self._make_rho_cfg(grad_rho=True)
+        cfg.add_to_config("eval_at_xhat", description="x", domain=bool,
+                          default=eval_at_xhat, argparse=False)
+        for name in ("xhatshuffle", "xhatxbar", "xhatlshaped"):
+            cfg.add_to_config(name, description=name, domain=bool,
+                              default=name in xhat_spokes, argparse=False)
+        return cfg
+
+    def test_grad_rho_without_eval_at_xhat_needs_no_xhat_spoke(self):
+        # #973: the default grad rho never reads the incumbent
+        self._make_grad_rho_cfg(eval_at_xhat=False).checker()
+
+    def test_eval_at_xhat_with_one_xhat_spoke_does_not_raise(self):
+        for name in ("xhatshuffle", "xhatxbar", "xhatlshaped"):
+            with self.subTest(name=name):
+                self._make_grad_rho_cfg(True, (name,)).checker()
+
+    def test_eval_at_xhat_without_xhat_spoke_raises(self):
+        cfg = self._make_grad_rho_cfg(eval_at_xhat=True)
+        with self.assertRaisesRegex(ValueError, "exactly one xhat spoke"):
+            cfg.checker()
+
+    def test_eval_at_xhat_with_two_xhat_spokes_raises(self):
+        cfg = self._make_grad_rho_cfg(True, ("xhatshuffle", "xhatxbar"))
+        with self.assertRaisesRegex(ValueError, "--xhatshuffle, --xhatxbar"):
+            cfg.checker()
+
     def _add_log_dir_keys(self, cfg, hub_only=False, log_dir=None):
         cfg.add_to_config("hub_only_solver_logs", description="x",
                           domain=bool, default=hub_only, argparse=False)

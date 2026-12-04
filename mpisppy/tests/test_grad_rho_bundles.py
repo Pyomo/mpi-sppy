@@ -118,8 +118,7 @@ def _make_grad_rho(local_scenarios, *, eval_at_xhat=False, xhat_buf=None):
     g = GradRho.__new__(GradRho)
     g.opt = _FakePH(local_scenarios)
     g.eval_at_xhat = eval_at_xhat
-    if xhat_buf is not None:
-        g.best_xhat_buf = xhat_buf
+    g.best_xhat_buf = xhat_buf
     return g
 
 
@@ -343,13 +342,8 @@ def _make_full_grad_rho(local_scenarios, *, alpha=0.5, multiplier=1.0):
     g.eval_at_xhat = False
     g.indep_denom = True
     g._rho_report_state = {}  # zero-rho fallback de-dup state (set in __init__)
-    # value_array() is read to build the xhat arg even when eval_at_xhat is
-    # False; an all-NaN buffer is fine because the xhat-priming branch is
-    # gated and skipped here.
-    nonants_total = sum(
-        len(s._mpisppy_data.nonant_indices) for s in local_scenarios.values()
-    )
-    g.best_xhat_buf = _FakeBuf(np.full(nonants_total, np.nan))
+    # Without eval_at_xhat GradRho registers no BEST_XHAT buffer (#973).
+    g.best_xhat_buf = None
     return g
 
 
@@ -424,6 +418,15 @@ class TestBundledRhoMatchesUnbundledMean(unittest.TestCase):
             root_var_value=self.var_value,
         )
         return {"bundle": bundle}
+
+    def test_eval_at_xhat_without_a_buffer_raises(self):
+        # eval_at_xhat with no BEST_XHAT buffer (register_receive_fields
+        # never ran) must not quietly fall back to the current values (#973).
+        g = _make_full_grad_rho(self._build_unbundled())
+        g.eval_at_xhat = True
+        g._get_grad_exprs()
+        with self.assertRaisesRegex(RuntimeError, "no BEST_XHAT buffer"):
+            g._compute_and_update_rho()
 
     def test_bundle_rho_equals_unbundled_mean(self):
         # Run unbundled.

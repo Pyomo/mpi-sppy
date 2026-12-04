@@ -191,8 +191,8 @@ _doone(cmdstr)
 
 #####################################################
 # generic_cylinders with --grad-rho and --ph-xfeas-spoke (issue #876).
-# GradRho also runs on the ph_xfeas spoke and reads BEST_XHAT there, so the
-# spoke has to register its extensions' fields.
+# GradRho also runs on the ph_xfeas spoke, and with --eval-at-xhat it reads
+# BEST_XHAT there, so the spoke has to register its extensions' fields.
 cmdstr = (
     f"mpiexec -np 3 {pyexe} {python_args} -m mpi4py {shlex.quote(gc_path)} "
     f"--module-name {shlex.quote(farmer_module)} "
@@ -201,7 +201,24 @@ cmdstr = (
     f"--max-solver-threads 1 "
     f"--default-rho 1 "
     f"--max-iterations 3 "
-    f"--xhatshuffle --ph-xfeas-spoke --grad-rho"
+    f"--xhatshuffle --ph-xfeas-spoke --grad-rho --eval-at-xhat"
+)
+
+_doone(cmdstr)
+
+
+#####################################################
+# --grad-rho with no xhat spoke (issue #973). Without --eval-at-xhat GradRho
+# never reads the incumbent, so it must not ask for a BEST_XHAT buffer.
+cmdstr = (
+    f"mpiexec -np 2 {pyexe} {python_args} -m mpi4py {shlex.quote(gc_path)} "
+    f"--module-name {shlex.quote(farmer_module)} "
+    f"--num-scens 3 "
+    f"--solver-name {shlex.quote(solver_name)} "
+    f"--max-solver-threads 1 "
+    f"--default-rho 1 "
+    f"--max-iterations 3 "
+    f"--ph-dual --ph-primal-hub --grad-rho"
 )
 
 _doone(cmdstr)

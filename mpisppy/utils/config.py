@@ -200,6 +200,18 @@ class Config(pyofig.ConfigDict):
             if self.get("dynamic_rho_primal_crit") or self.get("dynamic_rho_dual_crit"):
                 _bad_options("dynamic rho only works with an automated rho setter")
 
+        # --eval-at-xhat makes GradRho read the incumbent from the one spoke
+        # that publishes it (Field.BEST_XHAT): the xhat spokes. Without
+        # --eval-at-xhat GradRho needs no xhat spoke.
+        if self.get("grad_rho") and self.get("eval_at_xhat"):
+            xhat_spokes = [name for name in ("xhatshuffle", "xhatxbar", "xhatlshaped")
+                           if self.get(name)]
+            if len(xhat_spokes) != 1:
+                _bad_options("--grad-rho with --eval-at-xhat needs exactly one xhat spoke "
+                             "(--xhatshuffle, --xhatxbar or --xhatlshaped); "
+                             f"got {len(xhat_spokes)}"
+                             + (f": {', '.join('--' + n for n in xhat_spokes)}" if xhat_spokes else ""))
+
         if self.get("ph_primal_hub")\
            and not (self.get("ph_dual") or self.get("relaxed_ph")):
             _bad_options("--ph-primal-hub is used only when there is a cylinder that provideds Ws "
