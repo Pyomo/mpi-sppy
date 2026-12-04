@@ -625,12 +625,13 @@ class TestRankFloorAndRoster(unittest.TestCase):
             if not d.run_ef:
                 self.assertLessEqual(d.num_cylinders, n)
 
-    def test_incumbent_options_dropped_without_an_inner_spoke(self):
-        """--grad-rho and dynamic rho read BEST_XHAT; with no inner-bound
-        spoke to publish one the run dies in do_decomp."""
+    def test_grad_rho_kept_without_an_inner_spoke(self):
+        """--grad-rho needs no xhat spoke unless --eval-at-xhat (#973), so
+        OOTB keeps its rho setter on a roster with none."""
         d = ootb.recommend(self._facts(2, {"--lagrangian"}), self.policy)
         emitted = {a.flag for a in d.args}
-        self.assertFalse(emitted & ootb.NEEDS_INNER_BOUND)
+        self.assertFalse(emitted & ootb.BEST_XHAT_SPOKES)
+        self.assertIn("--grad-rho", emitted)
 
 
 def _ladder_flags():
@@ -780,7 +781,8 @@ class TestCopilotReviewFindings(unittest.TestCase):
         facts = self._facts(ranks=3, solvers={"cbc"}, vars_int=50,
                             nonants_int=10, model_degree="quadratic",
                             user_flags={"--solver-name", "--lagrangian",
-                                        "--fwph", "--grad-rho"},
+                                        "--fwph", "--grad-rho",
+                                        "--eval-at-xhat"},
                             user_solver_name="cbc")
         d = ootb.recommend(facts, ootb.load_policy())
         self.assertTrue(d.run_ef)
@@ -795,7 +797,8 @@ class TestCopilotReviewFindings(unittest.TestCase):
         # run has no PH prox and reads EF_solver_name, so the trace and the
         # equivalent command line must not advertise a decomposition.
         facts = self._facts(ranks=3, solvers={"gurobi"},
-                            user_flags={"--grad-rho", "--lagrangian", "--fwph"})
+                            user_flags={"--grad-rho", "--eval-at-xhat",
+                                        "--lagrangian", "--fwph"})
         d = ootb.recommend(facts, ootb.load_policy())
         self.assertTrue(d.run_ef)
         flags = [a.flag for a in d.args]
@@ -1065,7 +1068,7 @@ class TestRosterFitsTheRanks(unittest.TestCase):
         self.policy = ootb.load_policy()
 
     @staticmethod
-    def _built(flags, num_ranks):
+    def _built(flags, num_ranks, return_cfg=False):
         module = _farmer_module()
         facts = ootb.Facts("farmer", num_ranks, {"gurobi"}, 60, effort="base",
                            vars_int=0, vars_cont=5, nonants_int=0,
@@ -1082,6 +1085,8 @@ class TestRosterFitsTheRanks(unittest.TestCase):
         ootb.apply_decision(d, cfg)
         built = sum(1 for s in ootb.SPOKE_FLAGS
                     if cfg.get(s[2:].replace("-", "_"), ifmissing=False))
+        if return_cfg:
+            return d, 1 + built, cfg
         return d, 1 + built
 
     def test_every_roster_fits_and_the_count_is_honest(self):
@@ -1099,34 +1104,36 @@ class TestRosterFitsTheRanks(unittest.TestCase):
                     self.assertLessEqual(cylinders, n)
                     self.assertEqual(cylinders, d.num_cylinders)
 
-    def test_user_incumbent_option_keeps_a_best_xhat_spoke(self):
-        """--grad-rho reads BEST_XHAT; the roster must publish one or not
-        decompose. Trimming the xhat spoke under it killed the run."""
-        for n in (2, 3, 4, 6):
-            # both cases carry a real rho setter: --dynamic-rho-primal-crit
-            # WITHOUT one is rejected by parse_args' own checker, so it can
-            # never reach OOTB and is not a configuration worth asserting on.
-            for flags in ({"--lagrangian", "--grad-rho"},
-                          {"--fwph", "--grad-rho"}):
-                d, _ = self._built(flags, n)
+    def test_user_incumbent_option_gets_exactly_one_best_xhat_spoke(self):
+        """--grad-rho --eval-at-xhat reads BEST_XHAT from exactly one spoke
+        (#973): the roster must carry one and only one, or not decompose.
+        Trimming the xhat spoke under it killed the run, and a wide roster
+        with --xhatshuffle and --xhatxbar fails Config.checker()."""
+        for n in (2, 3, 4, 6, 12):
+            for flags in ({"--lagrangian", "--grad-rho", "--eval-at-xhat"},
+                          {"--fwph", "--grad-rho", "--eval-at-xhat"},
+                          {"--grad-rho", "--eval-at-xhat"}):
+                d, _, cfg = self._built(flags, n, return_cfg=True)
                 if d.run_ef:
                     continue
-                emitted = {a.flag for a in d.args} | set(flags)
                 with self.subTest(ranks=n, flags=sorted(flags)):
-                    self.assertTrue(emitted & ootb.BEST_XHAT_SPOKES)
+                    xhats = [f for f in ootb.BEST_XHAT_SPOKES
+                             if cfg.get(f[2:].replace("-", "_"), ifmissing=False)]
+                    self.assertEqual(len(xhats), 1, xhats)
+                    cfg.checker()
 
-    def test_user_xhat_spoke_keeps_ootb_rho_setter(self):
-        """A user's own xhat spoke publishes BEST_XHAT, so OOTB need not drop
-        --grad-rho.
-
-        --xhatlshaped is the discriminating choice: it is NOT on the policy
-        ladder, so it never lands in `chosen`. A ladder spoke like --xhatxbar
-        does, and then the roster carries a BEST_XHAT spoke either way, so the
-        test would pass without consulting the user's flags at all.
-        """
-        d, _ = self._built({"--xhatlshaped"}, 2)
-        self.assertFalse(d.run_ef)
-        self.assertIn("--grad-rho", {a.flag for a in d.args})
+    def test_user_xhat_spoke_is_the_one_kept(self):
+        """With --eval-at-xhat and the user's own xhat spoke, OOTB adds none
+        of its own. --xhatlshaped is off the policy ladder, so it never lands
+        in `chosen`; the test fails if OOTB counts only its own picks."""
+        for n in (3, 6, 12):
+            flags = {"--xhatlshaped", "--grad-rho", "--eval-at-xhat"}
+            d, _, cfg = self._built(flags, n, return_cfg=True)
+            if d.run_ef:
+                continue
+            with self.subTest(ranks=n):
+                self.assertFalse({a.flag for a in d.args} & ootb.BEST_XHAT_SPOKES)
+                cfg.checker()
 
 
 class TestEchoedValuesAreRunnable(unittest.TestCase):

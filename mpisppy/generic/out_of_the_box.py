@@ -195,14 +195,12 @@ HUB_FLAGS = frozenset({
 DECOMPOSITION_FLAGS = SPOKE_FLAGS | HUB_FLAGS
 
 
-# Options that read the incumbent (Field.BEST_XHAT). With nothing in the
-# roster publishing one the run dies in do_decomp with
-# KeyError: <Field.BEST_XHAT>, so OOTB must neither add these to such a roster
-# nor build such a roster under one the user set.
-# Verified per flag: --sensi-rho and --sep-rho do NOT need one.
-NEEDS_INNER_BOUND = frozenset({
-    "--grad-rho", "--dynamic-rho-primal-crit", "--dynamic-rho-dual-crit",
-})
+# Options that read the incumbent (Field.BEST_XHAT). Config.checker() refuses
+# them unless exactly one spoke publishes one, so OOTB must neither add these
+# to a roster without one nor build such a roster under one the user set.
+# --grad-rho reads the incumbent only with --eval-at-xhat (#973); without it,
+# and --sensi-rho, --sep-rho and the dynamic-rho flags, need no xhat spoke.
+NEEDS_INNER_BOUND = frozenset({"--eval-at-xhat"})
 
 # Spokes that publish Field.BEST_XHAT: the xhat family, whose base class
 # InnerBoundSpoke lists it in send_fields. --ph-xfeas-spoke is an inner-ish
@@ -480,7 +478,7 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     # An incumbent-reading option the USER set needs a spoke that publishes
     # BEST_XHAT. OOTB's own such options are skipped in step 6, but the user's
     # cannot be taken back, and trimming away the xhat spoke under one left
-    # the run to die in do_decomp with KeyError: <Field.BEST_XHAT>.
+    # the run to die in do_decomp.
     if (facts.user_flags & NEEDS_INNER_BOUND) and not (
             (user_spokes | {r["flag"] for r in chosen}) & BEST_XHAT_SPOKES):
         want = next((r for r in all_rungs
@@ -521,6 +519,25 @@ def recommend(facts: Facts, policy: dict) -> Decision:
                        f"EF solver ({d.chosen_solver})")
             d.num_cylinders = 1
             return d
+
+    # ...and exactly one: GradRho reads the incumbent from a single spoke, so
+    # Config.checker() refuses two. Keep the user's xhat spoke if they set
+    # one, else OOTB's highest-priority one; a user who set two gets the
+    # checker's error.
+    if facts.user_flags & NEEDS_INNER_BOUND:
+        ootb_xhats = sorted((r for r in chosen
+                             if r["flag"] in BEST_XHAT_SPOKES
+                             and r["flag"] not in user_spokes),
+                            key=lambda r: r["priority"])
+        keep = 0 if user_spokes & BEST_XHAT_SPOKES else 1
+        dropped = ootb_xhats[keep:]
+        if dropped:
+            for r in dropped:
+                chosen.remove(r)
+            needed = ", ".join(sorted(facts.user_flags & NEEDS_INNER_BOUND))
+            d.notes.append(
+                "dropped " + ", ".join(r["flag"] for r in dropped)
+                + f": {needed} reads the incumbent from exactly one xhat spoke")
 
     chosen = sorted(chosen, key=lambda r: r["priority"])
     for r in chosen:
@@ -1469,7 +1486,7 @@ def apply_decision(decision: Decision, cfg) -> None:
     # checker counts as "dynamic rho without an automated rho setter" -- and
     # those were slipping through to a silently inert flag or a later failure.
     # Re-check the configuration OOTB actually produced.
-    cfg.checker()
+    cfg.checker(ootb_applied=True)
 
 
 @dataclass

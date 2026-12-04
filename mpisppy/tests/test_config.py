@@ -539,6 +539,22 @@ class TestConfigChecker(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "--xhatshuffle, --xhatxbar"):
             cfg.checker()
 
+    def test_eval_at_xhat_rule_skips_the_ef(self):
+        cfg = self._make_grad_rho_cfg(eval_at_xhat=True)
+        cfg.add_to_config("EF", description="x", domain=bool, default=True,
+                          argparse=False)
+        cfg.checker()
+
+    def test_eval_at_xhat_rule_waits_for_out_of_the_box(self):
+        # parse_args checks before OOTB can add the xhat spoke;
+        # apply_decision checks again with ootb_applied=True.
+        cfg = self._make_grad_rho_cfg(eval_at_xhat=True)
+        cfg.add_to_config("out_of_the_box", description="x", domain=str,
+                          default="", argparse=False)
+        cfg.checker()
+        with self.assertRaisesRegex(ValueError, "exactly one xhat spoke"):
+            cfg.checker(ootb_applied=True)
+
     def _add_log_dir_keys(self, cfg, hub_only=False, log_dir=None):
         cfg.add_to_config("hub_only_solver_logs", description="x",
                           domain=bool, default=hub_only, argparse=False)

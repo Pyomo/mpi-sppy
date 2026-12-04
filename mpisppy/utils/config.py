@@ -166,8 +166,13 @@ class Config(pyofig.ConfigDict):
             return ifmissing
 
     #===============
-    def checker(self):
+    def checker(self, ootb_applied=False):
         """Verify that options *selected* make sense with respect to each other
+
+        Args:
+            ootb_applied (bool): True when out-of-the-box auto-configuration
+                has already filled in its choices. Before that, rules that
+                OOTB can satisfy by adding a spoke are not enforced.
         """
         def _bad_options(msg):
             raise ValueError("Options do not make sense together:\n"
@@ -202,8 +207,14 @@ class Config(pyofig.ConfigDict):
 
         # --eval-at-xhat makes GradRho read the incumbent from the one spoke
         # that publishes it (Field.BEST_XHAT): the xhat spokes. Without
-        # --eval-at-xhat GradRho needs no xhat spoke.
-        if self.get("grad_rho") and self.get("eval_at_xhat"):
+        # --eval-at-xhat GradRho needs no xhat spoke. An EF run has no GradRho,
+        # and out-of-the-box may still add the spoke (apply_decision checks
+        # again once it has).
+        ootb_pending = not ootb_applied and any(
+            self.get(k) is not None
+            for k in ("out_of_the_box", "out_of_the_box_minus", "out_of_the_box_plus"))
+        if self.get("grad_rho") and self.get("eval_at_xhat") \
+                and not self.get("EF") and not ootb_pending:
             xhat_spokes = [name for name in ("xhatshuffle", "xhatxbar", "xhatlshaped")
                            if self.get(name)]
             if len(xhat_spokes) != 1:
