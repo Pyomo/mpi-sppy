@@ -843,10 +843,19 @@ class Config(pyofig.ConfigDict):
 
         self.add_to_config("checkpoint_backend",
                            description="how scenario-model state is saved and "
-                           "restored; 'dill-reload' is the only implemented "
-                           "backend (default dill-reload)",
+                           "restored; choose 'dill-reload' (default) or "
+                           "'pyfory-rebuild' (state snapshots; "
+                           "requires pyfory>=1.7.7 and extension opt-in)",
                            domain=str,
                            default="dill-reload")
+
+        self.add_to_config("disable_checkpoint_nl_fingerprint",
+                           description="skip saving and validating the active "
+                           "Pyomo NL solver formulation fingerprint when "
+                           "rebuilding scenarios (pyfory-rebuild only; "
+                           "default False)",
+                           domain=bool,
+                           default=False)
 
         self.add_to_config("checkpoint_every_iterations",
                            description="write a checkpoint every K completed "
