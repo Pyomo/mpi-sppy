@@ -28,6 +28,8 @@ import numpy as np
 # Add aphfw Python package and build directory to path
 from mpi4py import MPI
 
+from mpisppy.tests.utils import aphfw_test_solver
+
 
 def test_hub_only():
     comm = MPI.COMM_WORLD
@@ -55,10 +57,10 @@ def test_hub_only():
 
     # Options matching what vanilla.shared_options would create
     options = {
-        "solver_name": "gurobi",
+        "solver_name": aphfw_test_solver(),
         "defaultPHrho": 1.0,
         "convthresh": 0,
-        "PHIterLimit": 0,
+        "PHIterLimit": 5,
         "time_limit": 600,
         "verbose": False,
         "display_progress": False,
@@ -74,11 +76,10 @@ def test_hub_only():
         # aphfw-specific
         "aphfw_fw_tmax": 10,
         "aphfw_fw_tau": 0.01,
-        "aphfw_max_cycles": 5,
-        "aphfw_primal_term_thresh": 0.001,
-        "aphfw_dual_term_thresh": 0.001,
-        "aphfw_display_progress": True,
-        "aphfw_block_sync": True,
+        "aph_primal_term_thresh": 0.001,
+        "aph_dual_term_thresh": 0.001,
+        "aph_display_progress": True,
+        "aph_block_sync": True,
         "aphfw_verbosity": 0,
         "aphfw_keep_scenario_files": True,  # keep for Part 2
     }
@@ -192,14 +193,12 @@ def test_hub_only():
         else:
             print("\nFAILED: Results differ between hub pipeline and direct aphfw_cpp")
 
-    # Clean up scenario files
-    if rank == 0:
-        import shutil
-        parent = os.path.dirname(scenario_dir)
-        try:
-            shutil.rmtree(parent)
-        except OSError:
-            pass
+    # Clean up this rank's scenario files
+    import shutil
+    try:
+        shutil.rmtree(scenario_dir)
+    except OSError:
+        pass
 
     comm.Barrier()
     return all_match

@@ -533,6 +533,11 @@ def aph_hub(cfg,
 ):
     from mpisppy.cylinders.hub import APHHub
     from mpisppy.opt.aph import APH
+    from mpisppy.utils.config import aphfw_hub_only_options, refuse_set_options
+    # Options only the compiled hub (--aphfw-hub) reads would do nothing here.
+    refuse_set_options(lambda name, default: cfg.get(name, default),
+                       aphfw_hub_only_options(),
+                       "is used only by --aphfw-hub, not by --APH")
     # TBD: March 2023: multiple extensions needs work
     hub_dict = ph_hub(cfg,
                       scenario_creator,
@@ -691,6 +696,10 @@ def aphfw_hub(cfg,
     from mpisppy.cylinders.hub import APHFWHub
     from mpisppy.opt.aphfw import APHFWOpt, _import_aphfw_cpp
     _check_aphfw_compat(cfg)
+    if variable_probability is not None:
+        raise RuntimeError(
+            "variable_probability is not supported with --aphfw-hub: the C++ "
+            "hub uses one probability per scenario.")
     # Fail here, on every rank, rather than inside the wheel once the hub runs.
     _import_aphfw_cpp()
 
@@ -699,7 +708,8 @@ def aphfw_hub(cfg,
 
     hub_dict = {
         "hub_class": APHFWHub,
-        "hub_kwargs": {"options": {"rel_gap": cfg.rel_gap,
+        "hub_kwargs": {"options": {"initial_outer_bound": cfg.get("initial_outer_bound"),
+                                   "rel_gap": cfg.rel_gap,
                                    "abs_gap": cfg.abs_gap,
                                    "max_stalled_iters": cfg.max_stalled_iters}},
         "opt_class": APHFWOpt,
@@ -1040,6 +1050,8 @@ def add_checkpointing(cylinder_dict, cfg, role="hub"):
             {"checkpoint_dir": cfg.get("checkpoint_dir", None),
              "checkpoint_backend": cfg.checkpoint_backend,
              "checkpoint_every_iterations": cfg.checkpoint_every_iterations,
+             "disable_checkpoint_nl_fingerprint":
+                 cfg.disable_checkpoint_nl_fingerprint,
              # Forwarded to the spokes too, which ignore it: they write
              # whenever they have something new, so there is nothing for a
              # deadline to anticipate.

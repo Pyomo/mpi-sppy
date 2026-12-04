@@ -30,6 +30,7 @@ from mpisppy.tests.examples.farmer import (
     scenario_creator,
     scenario_denouement,
 )
+from mpisppy.tests.utils import aphfw_test_solver
 
 
 # ---------------------------------------------------------------------------
@@ -66,10 +67,10 @@ def _make_options(extensions=None, extension_kwargs=None):
     scenario_creator_kwargs = {"num_scens": num_scens}
 
     options = {
-        "solver_name": "gurobi",
+        "solver_name": aphfw_test_solver(),
         "defaultPHrho": 1.0,
         "convthresh": 0,
-        "PHIterLimit": 0,
+        "PHIterLimit": 3,
         "time_limit": 600,
         "verbose": False,
         "display_progress": False,
@@ -85,11 +86,10 @@ def _make_options(extensions=None, extension_kwargs=None):
         # aphfw-specific
         "aphfw_fw_tmax": 2,
         "aphfw_fw_tau": 0.01,
-        "aphfw_max_cycles": 3,
-        "aphfw_primal_term_thresh": 0.0001,
-        "aphfw_dual_term_thresh": 0.0001,
-        "aphfw_display_progress": False,
-        "aphfw_block_sync": True,
+        "aph_primal_term_thresh": 0.0001,
+        "aph_dual_term_thresh": 0.0001,
+        "aph_display_progress": False,
+        "aph_block_sync": True,
         "aphfw_verbosity": 0,
     }
 
@@ -126,7 +126,7 @@ def test_rho_from_python():
     # Test 1: per-scenario CSV path (no rho_setter, no extensions)
     #
     # With the fix, C++ reads {scenarioName}_rho.csv instead of using
-    # --rho-all.  The CSVs are written by Scenario_lp_mps_files with
+    # --rho-all.  The CSVs are written by write_scenario_files with
     # defaultPHrho=1.0.  Verify C++ gets 1.0 for all nonants.
     # =================================================================
     if rank == 0:

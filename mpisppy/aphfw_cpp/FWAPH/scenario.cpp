@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #include "scenario.hpp"
 #include "utils/timer.hpp"
 
@@ -36,19 +44,6 @@ void Scenario::computeYinto(std::vector<double>& y) {
 
   for (size_t nai = 0; nai < W.size(); ++nai) {
     y[nai] = W[nai] + rho[nai] * (x[nai] - z[nai]);
-
-    if (verbosity >= 6 && nai < 3) {
-      std::cout << std::setprecision(17)
-                << "[DBG-Y] scen=" << problemSolver.getProblemName()
-                << " nai=" << nai
-                << " y=" << y[nai]
-                << " W=" << W[nai]
-                << " rho=" << rho[nai]
-                << " x=" << x[nai]
-                << " z=" << z[nai]
-                << " residual=" << (y[nai] - (W[nai] + rho[nai]*(x[nai]-z[nai])))
-                << std::endl;
-    }
   }
 }
 
@@ -68,8 +63,13 @@ objAndBnd Scenario::LagrangianSolve() {
 }
 
 void Scenario::FWsolve() {
+  // FWsolveType is "the subproblem solve"; under --no-fw it is one
+  // proximal solve and the FW accessors report NaN / 0.
   TicToc fwTimer; fwTimer.tic();
-  problemSolver.doFWsolve(x, xExport);
+  if (problemSolver.noFW())
+    problemSolver.doProxSolve(x, xExport);
+  else
+    problemSolver.doFWsolve(x, xExport);
   lastFWSolveTime_   = fwTimer.toc();
   lastFWNLTime_      = problemSolver.getLastFWNLTime();
   lastFWMILPTime_    = problemSolver.getLastFWMILPTime();

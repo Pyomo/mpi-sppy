@@ -1,9 +1,18 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #include "xpress_interface.hpp"
 #include <string>
 #include <iostream>
 #include <sstream>
 #include <exception>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <fstream>
 #include <cstdlib>
@@ -429,6 +438,42 @@ objAndBnd XpressInterface::solve() {
       xprsCheck(XPRSgetintattrib(prob_, XPRS_LPSTATUS, &lpstatus),
                 "XPRSgetintattrib(LPSTATUS)");
 
+      if (lpstatus == XPRS_LP_UNSOLVED) {
+        // Numerical trouble.  Retry with presolve off, then with primal
+        // simplex, as the Gurobi backend retries its NUMERIC status.
+        int origPresolve = 0;
+        xprsCheck(XPRSgetintcontrol(prob_, XPRS_PRESOLVE, &origPresolve),
+                  "XPRSgetintcontrol(PRESOLVE)");
+        struct Retry {
+          const char* name;
+          int presolve;       // -1 means don't change
+          const char* flags;  // XPRSlpoptimize algorithm flags
+        };
+        static const Retry retries[] = {
+          {"presolve off",   0,  ""},
+          {"primal simplex", -1, "p"},
+        };
+        for (const auto& retry : retries) {
+          std::cerr << "Warning: Xpress could not solve '" << scenarioName
+                    << "' (LPSTATUS=UNSOLVED); retrying with " << retry.name << "\n";
+          if (retry.presolve >= 0) setXpressIntControl(XPRS_PRESOLVE, retry.presolve);
+          int ret = XPRSlpoptimize(prob_, retry.flags);
+          setXpressIntControl(XPRS_PRESOLVE, origPresolve);
+          xprsCheck(ret, "XPRSlpoptimize (retry)");
+          if (userStopped()) {
+            interrupted.store(true, std::memory_order_relaxed);
+            return objAndBnd{0.0, 0.0};
+          }
+          xprsCheck(XPRSgetintattrib(prob_, XPRS_LPSTATUS, &lpstatus),
+                    "XPRSgetintattrib(LPSTATUS)");
+          if (lpstatus != XPRS_LP_UNSOLVED) {
+            std::cerr << "  Retry with " << retry.name << " ended with LPSTATUS="
+                      << lpstatus << " for '" << scenarioName << "'\n";
+            break;
+          }
+        }
+      }
+
       if (lpstatus == XPRS_LP_OPTIMAL) {
         xprsCheck(XPRSgetdblattrib(prob_, XPRS_LPOBJVAL, &obj),
                   "XPRSgetdblattrib(LPOBJVAL)");
@@ -444,6 +489,36 @@ objAndBnd XpressInterface::solve() {
         xprsCheck(XPRSgetdblattrib(prob_, XPRS_LPOBJVAL, &obj),
                   "XPRSgetdblattrib(LPOBJVAL)");
         bound = obj;
+      } else if (lpstatus == XPRS_LP_UNSOLVED) {
+        // The retries failed too.  Like the HiGHS backend, use a solution if
+        // there is one and say so; otherwise write the problem for a repro.
+        int ncols = 0;
+        xprsCheck(XPRSgetintattrib(prob_, XPRS_COLS, &ncols), "XPRSgetintattrib(COLS)");
+        std::vector<double> x(ncols);
+        int solstatus = XPRS_SOLSTATUS_NOTFOUND;
+        xprsCheck(XPRSgetsolution(prob_, &solstatus, x.data(), 0, ncols - 1),
+                  "XPRSgetsolution");
+        if (solstatus == XPRS_SOLSTATUS_OPTIMAL || solstatus == XPRS_SOLSTATUS_FEASIBLE) {
+          xprsCheck(XPRSgetdblattrib(prob_, XPRS_LPOBJVAL, &obj),
+                    "XPRSgetdblattrib(LPOBJVAL)");
+          // a continuous solve that did not finish has no bound to offer
+          bound = -std::numeric_limits<double>::infinity();
+          numericalBailout.store(true, std::memory_order_relaxed);
+          std::cerr << "Warning: all retries failed for '" << scenarioName
+                    << "'; using Xpress's best solution (obj=" << obj << ")\n";
+        } else {
+          std::string base = scenarioName.substr(scenarioName.find_last_of('/') + 1);
+          std::string dumpName = "xpress_unsolved_" + base + ".lp";
+          std::string wrote = "; wrote the problem to " + dumpName;
+          try {
+            exportModel(dumpName);
+          } catch (const std::runtime_error&) {
+            wrote = "; could not write the problem to " + dumpName;
+          }
+          throw std::runtime_error("Xpress could not solve " + scenarioName +
+                                   " (LPSTATUS=UNSOLVED, numerical trouble) and has"
+                                   " no solution" + wrote);
+        }
       } else {
         throw std::runtime_error("Unexpected LP status " + std::to_string(lpstatus)
                                  + " for " + scenarioName);
@@ -469,17 +544,6 @@ void XpressInterface::interruptSolve() {
   if (solveInProgress.load(std::memory_order_relaxed) && prob_) {
     XPRSinterrupt(prob_, XPRS_STOP_USER);
   }
-}
-
-// ---- solution extraction ----
-std::vector<double> XpressInterface::copyNonantSolution() const {
-  std::vector<double> returnVector;
-  for (const auto& [nd, indexList] : nonantIndexes) {
-    for (const auto& i : indexList) {
-      returnVector.push_back(solution_[i]);
-    }
-  }
-  return returnVector;
 }
 
 std::vector<double> XpressInterface::copyEntireSolution() const {
@@ -531,32 +595,7 @@ void XpressInterface::setXpressDblControl(int control, double value) {
   }
 }
 
-// ---- print / export ----
-void XpressInterface::printSolution() {
-  std::cout << "Subproblem name=" << scenarioName << std::endl;
-  double objVal = 0.0;
-  if (isMIP_) {
-    XPRSgetdblattrib(prob_, XPRS_MIPOBJVAL, &objVal);
-  } else {
-    XPRSgetdblattrib(prob_, XPRS_LPOBJVAL, &objVal);
-  }
-  std::cout << "Optimal objective: " << objVal << std::endl;
-  for (int i = 0; i < numVars; ++i) {
-    std::cout << varNames_[i] << " = " << solution_[i] << std::endl;
-  }
-}
-
-void XpressInterface::nonantSolutionVectorToCsv(std::string fileName) const {
-  std::ofstream outFile(fileName);
-  if (outFile.is_open()) {
-    for (const auto& [name, i] : nonantNameToIndex) {
-      outFile << name << "," << solution_[i] << "\n";
-    }
-    outFile.close();
-  } else {
-    throw std::runtime_error("Error trying to write file=" + fileName);
-  }
-}
+// ---- export ----
 
 void XpressInterface::exportModel(const std::string fname) {
   // Determine format from extension

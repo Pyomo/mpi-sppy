@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #ifndef CONFIG_HPP
 #define CONFIG_HPP
 
@@ -33,10 +41,8 @@ public:
   ~ParamsBase() { };
   std::string const getJsonFileName() { return jsonFileName; }
   virtual ParamMapType& getParamMap() { return paramMap; }
-  void checkFor(const std::set<std::string> mustHave, const std::string msg);
   void extrasWarn(const std::set<std::string> canHave,
                   const std::string msg);
-  void printParams();
 protected:
   std::string jsonFileName;
   ParamMapType paramMap;

@@ -20,6 +20,8 @@ import sys
 
 from mpi4py import MPI
 
+from mpisppy.tests.utils import aphfw_test_solver
+
 
 def test_wheelspinner_hub_only():
     comm = MPI.COMM_WORLD
@@ -51,9 +53,9 @@ def test_wheelspinner_hub_only():
     cfg.add_to_config("num_scens", description="number of scenarios", domain=int, default=3)
 
     # Set values
-    cfg.solver_name = "gurobi"
+    cfg.solver_name = aphfw_test_solver()
     cfg.default_rho = 1.0
-    cfg.max_iterations = 0
+    cfg.max_iterations = 5
     cfg.time_limit = 600
     cfg.verbose = False
     cfg.display_progress = False
@@ -69,11 +71,10 @@ def test_wheelspinner_hub_only():
     # aphfw options
     cfg.aphfw_fw_tmax = 10
     cfg.aphfw_fw_tau = 0.01
-    cfg.aphfw_max_cycles = 5
-    cfg.aphfw_primal_term_thresh = 0.001
-    cfg.aphfw_dual_term_thresh = 0.001
-    cfg.aphfw_display_progress = True
-    cfg.aphfw_block_sync = True
+    cfg.aph_primal_term_thresh = 0.001
+    cfg.aph_dual_term_thresh = 0.001
+    cfg.aph_display_progress = True
+    cfg.aph_block_sync = True
     cfg.aphfw_verbosity = 0
 
     # Hub convergence
@@ -101,8 +102,7 @@ def test_wheelspinner_hub_only():
 
     # Query results from the hub
     if wheel.strata_rank == 0:
-        opt = wheel.spcomm.opt
-        cycle_count = opt._cpp.get_current_cycle() if opt._cpp is not None else -1
+        cycle_count = wheel.spcomm.current_iteration()
 
         print(f"\n  [rank {rank}] Cycles completed: {cycle_count}")
         print(f"  [rank {rank}] WheelSpinner completed successfully")

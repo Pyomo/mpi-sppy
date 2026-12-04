@@ -1,3 +1,11 @@
+###############################################################################
+# mpi-sppy: MPI-based Stochastic Programming in PYthon
+#
+# Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+# Sustainable Energy, LLC, The Regents of the University of California, et al.
+# All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+# full copyright and license information.
+###############################################################################
 # tests/CMakeLists.txt
 # Do NOT call cmake_minimum_required() or project() here.
 # Those belong in the top-level CMakeLists.txt.
@@ -17,9 +25,13 @@ FetchContent_MakeAvailable(googletest)
 add_executable(aphfw_main_test
     test_main_aph.cpp
     test_fw_export.cpp
+    test_no_fw.cpp
 )
 if (USE_GUROBI)
-    target_sources(aphfw_main_test PRIVATE test_numeric_retry.cpp)
+    target_sources(aphfw_main_test PRIVATE test_numeric_retry.cpp test_gurobi_bounds.cpp)
+endif()
+if (USE_HIGHS)
+    target_sources(aphfw_main_test PRIVATE test_highs_status.cpp)
 endif()
 
 target_include_directories(aphfw_main_test
@@ -46,10 +58,29 @@ include(GoogleTest)
 # Register tests with CTest
 # -------------------------------
 include(GoogleTest)
+# Discovery runs the test binary at build time, and its main() starts MPI,
+# which on a cold machine (a fresh CI runner) took 5.1 s against CMake's
+# default limit of 5.
 gtest_discover_tests(
     aphfw_main_test
     WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+    DISCOVERY_TIMEOUT 60
 )
+
+# A --no-fw run of the shipped executable in its own process, so a crash at
+# startup or teardown fails on the exit code.  One cycle is enough for that;
+# FWAPH_Main.NoFWReachesOptimum runs to the optimum and checks the bound.
+add_test(
+  NAME main_aph_no_fw
+  COMMAND ${APHFW_MAIN_TARGET}
+          --problem-name smallLPFWAPH/mps_dir
+          --no-fw --prox-json smallFWAPH/prox.json
+          --iter0-json smallFWAPH/iter0.json
+          --aph-max-cycles 1
+          --solver-log-file /dev/null
+  WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+)
+set_tests_properties(main_aph_no_fw PROPERTIES TIMEOUT 120)
 
 # The startup W orthogonality check aborts via MPI_Abort rather than throwing
 # (a node communicator need not span all ranks), so it cannot be a gtest case.

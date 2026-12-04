@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #pragma once
 
 #include "spControllerBase.hpp"
@@ -9,6 +17,8 @@
 #include <atomic>
 #include <fstream>
 #include <limits>
+#include <optional>
+#include <utility>
 
 // Controller class for FW-APH
 
@@ -62,6 +72,7 @@ public:
 
   // Current cycle count
   int getCurrentCycle() const { return cycleCount; }
+  int getCycleTrigger() const { return cycleTrigger; }
 
   // Whether the algorithm has converged (internal convergence or external)
   bool isConverged() const { return converged_; }
@@ -98,7 +109,6 @@ public:
   // getAllLocalNonants exports a candidate solution instead; see
   // design/fw-export-split.md.
   void getAllLocalProxX(double* buf, int len) const;
-  void getAllLocalXmean(double* buf, int len) const;
 
   // Fill buf with all local scenarios' W values, same layout as above.
   void getAllLocalW(double* buf, int len) const;
@@ -241,6 +251,7 @@ protected:
   int    cycleTrigger;         // Number of solved scenarios that trigger a projection
   int    localTrigger;         // Local number of scenarios needed for a projection
                                //   (applies only in blockSync mode)
+  bool   noFW = false;         // --no-fw: one prox solve per subproblem, no Frank-Wolfe
   bool   iter0FWStep;          // Finish startup with a synchronous FW step on every
                                //   scenario (needed when the objective is nonlinear)
   double iter0WMultiplier;     // Startup W = m * rho * (xbase - z0); 0 gives W = 0
@@ -322,7 +333,23 @@ protected:
   bool hubMode_ = false;
   bool converged_ = false;
   bool startupDone_ = false;      // whether startupSequence has been called
+  bool pausedAtCycleTarget_ = false;  // the last event loop stopped at cycleTarget_
+  bool finished_ = false;         // the run has terminated; runNCycles does nothing
   int cycleTarget_ = 0;           // target cycle count for runNCycles
+  bool maxCyclesReached() const;
+
+  // Rho and nonant-bound updates from Python (setAllLocalRho,
+  // setAllLocalNonantBounds) for a scenario whose solve is still running.
+  // Its solver objects belong to the worker thread until the solve ends, so
+  // startTask applies these before the scenario's next solve; until then the
+  // getters report them.
+  std::vector<std::optional<std::vector<double>>> pendingRho_;
+  std::vector<std::optional<std::pair<std::vector<double>, std::vector<double>>>>
+      pendingBounds_;
+  const std::vector<double>& effectiveRho(int s) const;
+  std::pair<const std::vector<double>&, const std::vector<double>&>
+      effectiveNonantBounds(int s) const;
+  void applyPendingUpdates(int s);
   std::atomic<int>* externalTerminateFlag_ = nullptr;
 
   // local functions

@@ -39,6 +39,8 @@ import sys
 
 from mpi4py import MPI
 
+from mpisppy.tests.utils import aphfw_test_solver
+
 
 def check_publish_outer_bound():
     """APHFWHub.publish_outer_bound competes rather than clobbers."""
@@ -92,7 +94,10 @@ def check_publish_outer_bound():
 
 def run_wheel(final_lagrangian):
     """Hub-only farmer run; returns (trivial_bound, best_outer, cpp_bound)."""
+    from unittest.mock import patch
+
     import mpisppy.utils.config as config
+    from mpisppy.opt.aphfw import APHFWOpt
     from mpisppy.spin_the_wheel import WheelSpinner
     from mpisppy.tests.examples.farmer import (
         scenario_creator,
@@ -110,9 +115,9 @@ def run_wheel(final_lagrangian):
     cfg.add_to_config("max_stalled_iters", description="max stalled iters", domain=int, default=100)
     cfg.add_to_config("num_scens", description="number of scenarios", domain=int, default=3)
 
-    cfg.solver_name = "gurobi"
+    cfg.solver_name = aphfw_test_solver()
     cfg.default_rho = 1.0
-    cfg.max_iterations = 0
+    cfg.max_iterations = 5
     cfg.time_limit = 600
     cfg.verbose = False
     cfg.display_progress = False
@@ -128,11 +133,10 @@ def run_wheel(final_lagrangian):
     # aphfw options
     cfg.aphfw_fw_tmax = 10
     cfg.aphfw_fw_tau = 0.01
-    cfg.aphfw_max_cycles = 5
-    cfg.aphfw_primal_term_thresh = 0.001
-    cfg.aphfw_dual_term_thresh = 0.001
-    cfg.aphfw_display_progress = True
-    cfg.aphfw_block_sync = True
+    cfg.aph_primal_term_thresh = 0.001
+    cfg.aph_dual_term_thresh = 0.001
+    cfg.aph_display_progress = True
+    cfg.aph_block_sync = True
     cfg.aphfw_verbosity = 0
     cfg.aphfw_final_lagrangian = final_lagrangian
 
@@ -152,13 +156,24 @@ def run_wheel(final_lagrangian):
         scenario_creator_kwargs=scenario_creator_kwargs,
     )
 
+    # The hub finalizes the C++ side inside spin(), so read its bound just
+    # before that happens.
+    cpp_bound = []
+    real_finalize = APHFWOpt.aphfw_finalize
+
+    def finalize_and_capture(self):
+        if self._cpp is not None:
+            cpp_bound.append(self._cpp.get_current_lagrangian_bound())
+        real_finalize(self)
+
     wheel = WheelSpinner(hub_dict, [])
-    wheel.spin()
+    with patch.object(APHFWOpt, "aphfw_finalize", finalize_and_capture):
+        wheel.spin()
 
     opt = wheel.spcomm.opt
     return (opt.trivial_bound,
             wheel.spcomm.BestOuterBound,
-            opt._cpp.get_current_lagrangian_bound())
+            cpp_bound[0])
 
 
 def test_final_lagrangian(final_lagrangian):

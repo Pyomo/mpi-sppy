@@ -48,7 +48,10 @@ If you want a positional arg, you have to DIY:
 """
 
 import argparse
+import functools
 import math
+import numbers
+import types
 
 import pyomo.common.config as pyofig
 
@@ -691,15 +694,17 @@ class Config(pyofig.ConfigDict):
                             domain=float,
                             default=1.0)
         self.add_to_config('aph_frac_needed',
-                            description='Fraction of sub-problems required before computing projective step (default 1.0)',
+                            description='Fraction of sub-problems required before computing projective step'
+                                        ' (with --aphfw-hub, a fraction of the scenario solves; default 1.0)',
                             domain=float,
                             default=1.0)
         self.add_to_config('aph_dispatch_frac',
-                            description='Fraction of sub-problems to dispatch at each step of asychronous projective hedging (default 1.0)',
+                            description='Fraction of sub-problems to dispatch at each step of asychronous projective hedging'
+                                        ' (not used by --aphfw-hub; default 1.0)',
                             domain=float,
                             default=1.0)
         self.add_to_config('aph_sleep_seconds',
-                            description='Spin-lock sleep time for APH (default 0.01)',
+                            description='Spin-lock sleep time for APH (not used by --aphfw-hub; default 0.01)',
                             domain=float,
                             default=0.01)
 
@@ -838,10 +843,19 @@ class Config(pyofig.ConfigDict):
 
         self.add_to_config("checkpoint_backend",
                            description="how scenario-model state is saved and "
-                           "restored; 'dill-reload' is the only implemented "
-                           "backend (default dill-reload)",
+                           "restored; choose 'dill-reload' (default) or "
+                           "'pyfory-rebuild' (state snapshots; "
+                           "requires pyfory>=1.7.7 and extension opt-in)",
                            domain=str,
                            default="dill-reload")
+
+        self.add_to_config("disable_checkpoint_nl_fingerprint",
+                           description="skip saving and validating the active "
+                           "Pyomo NL solver formulation fingerprint when "
+                           "rebuilding scenarios (pyfory-rebuild only; "
+                           "default False)",
+                           domain=bool,
+                           default=False)
 
         self.add_to_config("checkpoint_every_iterations",
                            description="write a checkpoint every K completed "
@@ -1108,11 +1122,23 @@ class Config(pyofig.ConfigDict):
     def aphfw_args(self):
         """Options for the C++ FW-APH hub (--aphfw-hub; see mpisppy.opt.aphfw).
 
-        Most are passed straight to the C++ side. The over-relaxation
-        parameter is aph_nu, shared with --APH and registered by aph_args.
+        Options of the APH algorithm are named aph_*; the ones named
+        aphfw_* are about Frank-Wolfe or the compiled hub itself.  The hub
+        also reads aph_gamma, aph_nu and aph_frac_needed, which aph_args
+        registers for --APH as well, so this registers aph_args too (a
+        second registration of an option is ignored).
         """
+        self.aph_args()
         self.add_to_config(name="aphfw_hub",
                            description="Use the C++ FW-APH hub",
+                           domain=bool,
+                           default=False)
+
+        self.add_to_config(name="aphfw_no_fw",
+                           description="With --aphfw-hub, solve each proximal"
+                                       " subproblem in one solver call instead of"
+                                       " by Frank-Wolfe (the --aphfw-fw-* options and"
+                                       " --aphfw-obj-cutoff are then refused)",
                            domain=bool,
                            default=False)
 
@@ -1126,45 +1152,25 @@ class Config(pyofig.ConfigDict):
                            domain=float,
                            default=0.01)
 
-        self.add_to_config(name="aphfw_max_cycles",
-                           description="Maximum APH cycles (0 = unlimited)",
-                           domain=int,
-                           default=0)
-
-        self.add_to_config(name="aphfw_primal_term_thresh",
-                           description="Primal termination tolerance (applied to u)",
+        self.add_to_config(name="aph_primal_term_thresh",
+                           description="Primal termination tolerance (applied to u) (--aphfw-hub only)",
                            domain=float,
                            default=0.01)
 
-        self.add_to_config(name="aphfw_dual_term_thresh",
-                           description="Dual termination tolerance (applied to v)",
+        self.add_to_config(name="aph_dual_term_thresh",
+                           description="Dual termination tolerance (applied to v) (--aphfw-hub only)",
                            domain=float,
                            default=0.01)
 
-        self.add_to_config(name="aphfw_gamma_inverse",
-                           description="Primal/dual scaling (applied to norm v)",
-                           domain=float,
-                           default=1.0)
-
-        self.add_to_config(name="aphfw_staleness_threshold",
-                           description="Max cycles between scenario dispatches",
+        self.add_to_config(name="aph_staleness_threshold",
+                           description="Max cycles between scenario dispatches (--aphfw-hub only)",
                            domain=int,
                            default=20)
 
-        self.add_to_config(name="aphfw_solve_fraction",
-                           description="Fraction of solves needed before projection",
-                           domain=float,
-                           default=1.0)
-
-        self.add_to_config(name="aphfw_display_progress",
-                           description="Display convergence info at every cycle",
+        self.add_to_config(name="aph_display_progress",
+                           description="Display convergence info at every cycle (--aphfw-hub only)",
                            domain=bool,
                            default=False)
-
-        self.add_to_config(name="aphfw_obj_scale",
-                           description="Multiply all objective coefficients by this value",
-                           domain=float,
-                           default=1.0)
 
         self.add_to_config(name="aphfw_obj_cutoff",
                            description="FWAPH: add objective cutoff in FW inner MIP solves to force improving directions",
@@ -1193,9 +1199,9 @@ class Config(pyofig.ConfigDict):
                            domain=str,
                            default="auto")
 
-        self.add_to_config(name="aphfw_iter0_w_multiplier",
+        self.add_to_config(name="aph_iter0_w_multiplier",
                            description="Start from W = m * rho * (xbase - z0) with this m, a PH-style"
-                                       " guess at the duals. The default 0.0 gives W = 0.",
+                                       " guess at the duals. The default 0.0 gives W = 0. (--aphfw-hub only)",
                            domain=float,
                            default=0.0)
 
@@ -1209,13 +1215,13 @@ class Config(pyofig.ConfigDict):
                            domain=int,
                            default=1)
 
-        self.add_to_config(name="aphfw_block_sync",
-                           description="Allow only block asynchronism",
+        self.add_to_config(name="aph_block_sync",
+                           description="Allow only block asynchronism (--aphfw-hub only)",
                            domain=bool,
                            default=False)
 
-        self.add_to_config(name="aphfw_leading_dispatch_only",
-                           description="Only dispatch during leading sync phase",
+        self.add_to_config(name="aph_leading_dispatch_only",
+                           description="Only dispatch during leading sync phase (--aphfw-hub only)",
                            domain=bool,
                            default=False)
 
@@ -1229,33 +1235,49 @@ class Config(pyofig.ConfigDict):
                            domain=str,
                            default="")
 
-        self.add_to_config(name="aphfw_omicron_rho_multiplier",
-                           description="k in omicron = k * rho at post-iter-0 freeze (default 1.0)",
-                           domain=float,
-                           default=1.0)
-
-        self.add_to_config(name="aphfw_omicron_all",
-                           description="If >= 0, freeze omicron uniformly at setup to this scalar (overrides multiplier)",
-                           domain=float,
-                           default=-1.0)
-
-        self.add_to_config(name="aphfw_omicron_csv",
-                           description="If non-empty, freeze omicron from this CSV at setup (overrides multiplier)",
+        self.add_to_config(name="aphfw_scenario_dir",
+                           description="Directory in which each hub rank "
+                           "writes its scenario files for the C++ (in a "
+                           "temporary subdirectory of its own, removed when the "
+                           "run finishes normally). It must exist on every node "
+                           "the hub runs on but need not be shared (default: "
+                           "the system's temporary directory)",
                            domain=str,
                            default="")
 
-        self.add_to_config(name="aphfw_omicron_min",
-                           description="Lower bound check on omicron entries at freeze",
+        self.add_to_config(name="aphfw_keep_scenario_files",
+                           description="Do not remove each hub rank's scenario "
+                           "files and solver.log at the end of the run",
+                           domain=bool,
+                           default=False)
+
+        self.add_to_config(name="aph_omicron_rho_multiplier",
+                           description="k in omicron = k * rho at post-iter-0 freeze (default 1.0) (--aphfw-hub only)",
+                           domain=float,
+                           default=1.0)
+
+        self.add_to_config(name="aph_omicron_all",
+                           description="If > 0, freeze omicron uniformly at setup to this scalar (overrides multiplier) (--aphfw-hub only)",
+                           domain=float,
+                           default=-1.0)
+
+        self.add_to_config(name="aph_omicron_csv",
+                           description="If non-empty, freeze omicron from this CSV at setup (overrides multiplier) (--aphfw-hub only)",
+                           domain=str,
+                           default="")
+
+        self.add_to_config(name="aph_omicron_min",
+                           description="Lower bound check on omicron entries at freeze (--aphfw-hub only)",
                            domain=float,
                            default=1e-6)
 
-        self.add_to_config(name="aphfw_omicron_max",
-                           description="Upper bound check on omicron entries at freeze",
+        self.add_to_config(name="aph_omicron_max",
+                           description="Upper bound check on omicron entries at freeze (--aphfw-hub only)",
                            domain=float,
                            default=1e6)
 
-        self.add_to_config(name="aphfw_check_omicron_invariant",
-                           description="Run S(N)-constancy check on omicron at freeze",
+        self.add_to_config(name="aph_check_omicron_invariant",
+                           description="Run S(N)-constancy check on omicron at freeze (--aphfw-hub only)",
                            domain=bool,
                            default=True)
 
@@ -2280,6 +2302,67 @@ class Config(pyofig.ConfigDict):
 
 
 #=================
+# The two APH hubs share the aph_* options aph_args registers.  aphfw_args
+# registers more aph_* options, which only the compiled hub (--aphfw-hub)
+# reads; --APH refuses non-default values of those (aphfw_hub_only_options),
+# and --aphfw-hub refuses the aph_args options it does not read (see
+# mpisppy/opt/aphfw.py).  The aphfw_* options are not checked under --APH
+# (issue #955).
+
+@functools.cache
+def _aph_registrations():
+    """(names aph_args registers, read-only {name: default} for aphfw_args)."""
+    aph = Config()
+    aph.aph_args()
+    both = Config()
+    both.aphfw_args()   # registers aph_args too
+    return (frozenset(aph),
+            types.MappingProxyType({name: both[name] for name in both}))
+
+
+def aph_args_option_names():
+    """The names aph_args registers (APH and the options both hubs see)."""
+    return _aph_registrations()[0]
+
+
+def aphfw_hub_only_options():
+    """The aph_* options only --aphfw-hub reads: aphfw_args minus aph_args."""
+    aph_names, defaults = _aph_registrations()
+    return tuple(name for name in defaults
+                 if name.startswith("aph_") and name not in aph_names)
+
+
+# Values other than the default that still mean "not set".
+_UNSET_SENTINELS = {
+    # any number <= 0 (numpy ones too, not bool): no override
+    "aph_omicron_all": lambda value: (isinstance(value, numbers.Real)
+                                      and not isinstance(value, bool)
+                                      and value <= 0),
+}
+
+
+def aph_value_means_unset(name, value):
+    """True if value is one of name's "not set" sentinels (not its default)."""
+    return name in _UNSET_SENTINELS and _UNSET_SENTINELS[name](value)
+
+
+def refuse_set_options(get_option, names, why):
+    """Raise if any option in names is set to other than its default.
+
+    names must be options aphfw_args registers (which include aph_args's,
+    the aph_* and the aphfw_* options); get_option(name, default) reads the
+    run's value; why ends the message.
+    """
+    _, defaults = _aph_registrations()
+    for name in names:
+        default = defaults[name]
+        value = get_option(name, default)
+        if value is None or value == default or aph_value_means_unset(name, value):
+            continue
+        raise ValueError(f"--{name.replace('_', '-')} {why} "
+                         f"(got {value}, default {default})")
+
+
 if __name__ == "__main__":
     # a place for ad hoc testing by developers
     config = Config()

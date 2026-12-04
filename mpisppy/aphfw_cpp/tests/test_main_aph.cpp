@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #include <gtest/gtest.h>
 #include <mpi.h>
 
@@ -302,6 +310,26 @@ TEST(FWAPH_Main, Iter0FWStepForcedOnForLinearObjective)
     std::remove("SolveTimesTrace_fwstep_on_test_rank0.csv");
 }
 
+#ifdef USE_HIGHS
+// HiGHS cannot solve the MIQPs that a quadratic objective leads to, so the
+// HiGHS build refuses smallQuadFWAPH when it reads the model, and the two
+// quadratic-objective tests below are for the commercial backends only.
+TEST(FWAPH_Main, HiGHSRefusesQuadraticObjective)
+{
+    auto args = buildQuadArgStrings({}, "SolveTimesTrace_quad_highs_test");
+    std::string message;
+    try {
+        auto r = runWithArgs(args);
+        EXPECT_NE(r.rc, 0) << "stdout:\n" << r.out << "\nstderr:\n" << r.err;
+        message = r.out + "\n" + r.err;
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    EXPECT_NE(message.find("quadratic terms"), std::string::npos) << message;
+
+    std::remove("SolveTimesTrace_quad_highs_test_rank0.csv");
+}
+#else
 // smallQuadFWAPH carries a diagonal quadratic objective, so 'auto' must detect
 // it and take the step.
 TEST(FWAPH_Main, Iter0FWStepAutoTakenForQuadraticObjective)
@@ -340,6 +368,7 @@ TEST(FWAPH_Main, Iter0FWStepOffForQuadraticObjective)
 
     std::remove("SolveTimesTrace_quad_off_test_rank0.csv");
 }
+#endif  // USE_HIGHS
 
 TEST(FWAPH_Main, Iter0FWStepBadValueThrows)
 {
@@ -391,6 +420,32 @@ TEST(FWAPH_Main, Iter0WMultiplierRunsSuccessfully)
     }
 }
 
+// A whole run under --no-fw on the continuous fixture (so the HiGHS build
+// runs it too): startup Lagrangian, then one prox solve per subproblem.  The
+// run must reach the optimum: with x shared by both scenarios the expected
+// cost is 5 x1 + 4 x2 + 5 x3, minimized at x2 = 1 for a bound of 4.  A run
+// stopped early by the cycle cap reports less (2 after two cycles).
+TEST(FWAPH_Main, NoFWReachesOptimum)
+{
+    std::vector<std::string> args = {
+        "aphfw_main_test",
+        "--problem-name", "smallLPFWAPH/mps_dir",
+        "--no-fw", "--prox-json", "smallFWAPH/prox.json",
+        "--iter0-json", "smallFWAPH/iter0.json",
+        "--aph-max-cycles", "20",
+        "--solver-log-file", "/dev/null",
+    };
+    auto r = runWithArgs(args);
+    ASSERT_EQ(r.rc, 0) << "runFWAPHWithArgs --no-fw failed\n" << r.out << r.err;
+
+    const std::string combined = r.out + "\n" + r.err;
+    double termBound = 0.0;
+    ASSERT_TRUE(extractBound(combined, "Termination Lagrangian bound is", termBound))
+        << "no termination bound in the output\n" << combined;
+    EXPECT_NEAR(termBound, 4.0, 1e-6);
+}
+
+
 // -----------------------------------------------------------------------
 // Custom main that does one-shot MPI init/finalize for all tests.
 // -----------------------------------------------------------------------
@@ -402,3 +457,4 @@ int main(int argc, char** argv) {
     MPI_Finalize();
     return rc;
 }
+

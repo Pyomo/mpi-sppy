@@ -1,3 +1,11 @@
+###############################################################################
+# mpi-sppy: MPI-based Stochastic Programming in PYthon
+#
+# Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+# Sustainable Energy, LLC, The Regents of the University of California, et al.
+# All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+# full copyright and license information.
+###############################################################################
 # CMakeLists.txt for pybind11 Python module
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 find_package(pybind11 REQUIRED)
@@ -55,6 +63,24 @@ if(USE_XPRESS)
         target_link_libraries(aphfw_cpp PRIVATE MPI::MPI_CXX)
     endif()
     target_compile_definitions(aphfw_cpp PRIVATE USE_XPRESS)
+    if(NODEBUGPRINT)
+        target_compile_definitions(aphfw_cpp PRIVATE NODEBUGPRINT)
+    endif()
+endif()
+
+if(USE_HIGHS)
+    pybind11_add_module(aphfw_cpp aphfw_bindings.cpp)
+    target_include_directories(aphfw_cpp PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../FWAPH
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../utils
+        ${CMAKE_CURRENT_SOURCE_DIR}/../config
+    )
+    target_link_libraries(aphfw_cpp PRIVATE aph_core_highs solver_highs)
+    if(TARGET MPI::MPI_CXX)
+        target_link_libraries(aphfw_cpp PRIVATE MPI::MPI_CXX)
+    endif()
+    target_compile_definitions(aphfw_cpp PRIVATE USE_HIGHS)
     if(NODEBUGPRINT)
         target_compile_definitions(aphfw_cpp PRIVATE NODEBUGPRINT)
     endif()

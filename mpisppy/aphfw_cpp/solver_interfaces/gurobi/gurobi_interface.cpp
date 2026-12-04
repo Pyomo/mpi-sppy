@@ -1,4 +1,13 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #include "gurobi_interface.hpp"
+#include <algorithm>
 #include <string>
 #include <iostream>
 #include <sstream>
@@ -164,16 +173,20 @@ void GurobiInterface::applyBoundsToSolver() {
   // bound already has, makes Gurobi discard the last solution, and that
   // solution is the MIP start GurobiGrad::updateReferenceVector sets.  The
   // mpi-sppy hub pushes every bound every cycle, usually unchanged, so writing
-  // them all left no LMO solve a start.
+  // them all left no LMO solve a start.  Gurobi stores an infinite bound as
+  // +-GRB_INFINITY (1e100), so the hub's +-inf is clamped to that before
+  // comparing, or an unbounded nonant would count as changed every cycle.
   bool changed = false;
   for (int pos = 0; pos < totalNonantCount; ++pos) {
     int vidx = nonantDenseIndexes[pos];
-    if (vars[vidx].get(GRB_DoubleAttr_LB) != nonantLowerBounds[pos]) {
-      vars[vidx].set(GRB_DoubleAttr_LB, nonantLowerBounds[pos]);
+    const double lb = std::max(nonantLowerBounds[pos], -GRB_INFINITY);
+    const double ub = std::min(nonantUpperBounds[pos], GRB_INFINITY);
+    if (vars[vidx].get(GRB_DoubleAttr_LB) != lb) {
+      vars[vidx].set(GRB_DoubleAttr_LB, lb);
       changed = true;
     }
-    if (vars[vidx].get(GRB_DoubleAttr_UB) != nonantUpperBounds[pos]) {
-      vars[vidx].set(GRB_DoubleAttr_UB, nonantUpperBounds[pos]);
+    if (vars[vidx].get(GRB_DoubleAttr_UB) != ub) {
+      vars[vidx].set(GRB_DoubleAttr_UB, ub);
       changed = true;
     }
   }
@@ -475,36 +488,6 @@ void GurobiInterface::setGurobiParam(const GRB_DoubleParam param, const std::any
   }
 }
 
-
-void GurobiInterface::printSolution() {
-  // This is for debugging, so we get local copies from the model
-  std::cout << "Subproblem name=" << scenarioName << std::endl;
-  // Retrieve the objective value.
-  double objVal = model->get(GRB_DoubleAttr_ObjVal);
-  std::cout << "Optimal objective: " << objVal << std::endl;
-  // loop over variables to print their values.
-  int lnumVars = model->get(GRB_IntAttr_NumVars);
-  GRBVar* lvars = model->getVars();
-  for (int i = 0; i < lnumVars; i++) {
-    std::cout << lvars[i].get(GRB_StringAttr_VarName)
-              << " = " << lvars[i].get(GRB_DoubleAttr_X) << std::endl;
-  }
-  delete[] lvars; // Free the memory allocated by getVars()
-
-}
-
-std::vector<double> GurobiInterface::copyNonantSolution() const {
-  // copy the nonant values from the gurobi object to a dense vector
-  // This might never be used...
-  std::vector<double> returnVector;
-  for (const auto& [nd, indexList] : nonantIndexes) {
-    for (const auto& i : indexList) {
-      returnVector.push_back(vars[i].get(GRB_DoubleAttr_X));
-    }
-  }
-  return returnVector;
-}
-
 void GurobiInterface::extractNonantSolution(std::vector<double>& nonantSolution) const {
   if ( nonantSolution.size() != totalNonantCount ) {
     std::cerr << "nonantSolution.size()=" << nonantSolution.size() <<
@@ -542,21 +525,6 @@ std::vector<double> GurobiInterface::copyEntireSolution() const {
     returnVector[i] = vars[i].get(GRB_DoubleAttr_X);
   }
   return returnVector;
-}
-
-
-void GurobiInterface::nonantSolutionVectorToCsv(std::string fileName) const {
-
-  std::ofstream outFile(fileName);
-  if (outFile.is_open()) {
-    // no header
-    for (const auto& [name, i] : nonantNameToIndex) {
-      outFile << name << "," << vars[i].get(GRB_DoubleAttr_X) << "\n";
-    }
-    outFile.close();
-  } else {
-    throw std::runtime_error("Error trying to write file="+fileName);
-  }  
 }
 
 bool GurobiInterface::setStartAtCurrent() {

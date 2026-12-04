@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #ifndef CPLEX_INTERFACE_HPP
 #define CPLEX_INTERFACE_HPP
 
@@ -38,11 +46,7 @@ Note that nontant var values are supplied to the caller in a dense
 vector via a copy operation.
 The caller is expected to not know,
 or care, about where the nonant values are in the solver's version of the
-model. However, if for debugging or something, the caller wants to
-know the name of a nonant var, they need to use the position in the
-nonant vector (call it pos). They can then use the function
-nonantPositionToName(pos) to get the variable name used in the
-original mps file.
+model.
 
 The values for dense vectors W, rho, and z are supplied by the caller. A
 reference to W and z vectors should be obtained from the caller and then
@@ -104,7 +108,6 @@ public:
   std::string getVarName(const size_t i) const override {
     return vars[i].getName();
   }
-  virtual std::vector<double> copyNonantSolution() const override;
   virtual std::vector<double> copyEntireSolution() const override;
   virtual void extractNonantSolution(std::vector<double>& nonantSolution) const override;
   virtual void extractNodeSolution(const std::string nodeName,
@@ -132,14 +135,11 @@ public:
   };
 
   // Algorithmic data is all declared at the parent level
-  
-  // from here down are functions the caller should rarely, if ever, need.
-  void printSolution() override;
-  void nonantSolutionVectorToCsv(std::string fileName) const override;
+
+  bool setStartAtCurrent() override; 
   void exportModel(const std::string fname) override {  // have an mps (or lp) file name suffix
     cplex.exportModel(fname.c_str());
   };
-  bool setStartAtCurrent() override; 
   void setLogFile(const std::string fileName) override;
    
 protected:

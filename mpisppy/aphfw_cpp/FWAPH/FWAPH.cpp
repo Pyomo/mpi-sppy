@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #include "FWAPH.hpp"
 #include "ProblemWithSolvers.hpp"
 #include "utils/timer.hpp"
@@ -133,6 +141,7 @@ void FWAPH::setup(Config& cfg) {
   displayProgress  = cfg.getOptionValue<bool>("display-progress");
   aphMaxCycles  = cfg.getOptionValue<int>("aph-max-cycles");
   iter0WMultiplier = cfg.getOptionValue<double>("iter0-w-multiplier");
+  noFW = cfg.getOptionValue<bool>("no-fw");
 
   // Decide now whether startup ends with a synchronous FW step (see
   // startupSequence).  "auto" asks the scenarios whether the original
@@ -329,13 +338,15 @@ bool FWAPH::handleCompletedCommunication(void)
       return true;
 
     if (cycleCount > 1 && convergenceDetected()) {
-      global_toc("Convergence Detected.");
+      // Every rank reaches the same decision, so one line says why the
+      // run stopped.
+      if (myRank == 0) global_toc("Convergence Detected.");
       converged_ = true;
       return true;
     }
 
     // we will have done the projection step even if zero cycles are requested
-    if (cycleCount >= aphMaxCycles)
+    if (maxCyclesReached())
       return true;
 
     // Check external terminate flag (safe point: between comm phases)
@@ -345,6 +356,7 @@ bool FWAPH::handleCompletedCommunication(void)
     // Check stepping target (for runNCycles)
     if (cycleTarget_ > 0 && cycleCount >= cycleTarget_)
     {
+      pausedAtCycleTarget_ = true;
       // Must drain inProjection to eligible before returning,
       // otherwise the next runNCycles call finds no eligible scenarios
       while(!inProjection.empty())
@@ -470,6 +482,7 @@ std::pair<std::set<int>::iterator,int> FWAPH::bestTaskToDispatch(void)
 // Enhance startTask so it keeps track of last dispatch time for FW solves
 void FWAPH::startTask(int s, int taskType)
 {
+  applyPendingUpdates(s);
   if (taskType == FWsolveType)
     lastDispatchCycle[s] = cycleCount;
   groupController::startTask(s, taskType);
@@ -994,7 +1007,9 @@ void FWAPH::startupSequence() {
 
   _computeCurrentLagrangianBound();
 
-  global_toc("Iter0 Lagrangian bound is " + std::to_string(currentLagrangianBound));
+  // The hub reports this bound itself, and it is the same on every rank.
+  if (!hubMode_ || verbosity >= 1)
+    global_toc("Iter0 Lagrangian bound is " + std::to_string(currentLagrangianBound));
 
   // ---- hand off to async mode ----
   //
@@ -1014,10 +1029,14 @@ void FWAPH::startupSequence() {
   //
   // A linear objective needs none of this: x0 = xbase with y0 = 0 is already
   // a valid pair, so just start the FW solves and let the loop run.
+  //
+  // Under --no-fw the step is one prox solve instead of an FW step; the
+  // reasoning is the same.
   if (iter0FWStep) {
-    if (verbosity >= 1) global_toc("Begin Iter0 FW step");
+    const std::string stepName = noFW ? "prox" : "FW";
+    if (verbosity >= 1) global_toc("Begin Iter0 " + stepName + " step");
     runTaskOnAllSubdomains(FWsolveType);
-    if (verbosity >= 1) global_toc("Iter0 FW step complete");
+    if (verbosity >= 1) global_toc("Iter0 " + stepName + " step complete");
   } else {
     startTaskOnAllSubdomains(FWsolveType);
   }
@@ -1054,7 +1073,9 @@ double FWAPH::computeFinalLagrangianBound()
 
   _computeCurrentLagrangianBound();
 
-  global_toc("Termination Lagrangian bound is " + std::to_string(currentLagrangianBound));
+  // The hub reports this bound itself, and it is the same on every rank.
+  if (!hubMode_ || verbosity >= 1)
+    global_toc("Termination Lagrangian bound is " + std::to_string(currentLagrangianBound));
 
   return currentLagrangianBound;
 }
@@ -1118,28 +1139,33 @@ void FWAPH::saveWTrace()
 void FWAPH::onMainLoopTerminate()
 {
   // In stepping mode, if we exited only because the cycle target was reached
-  // (not due to convergence, max cycles, or external flag), preserve state
-  // so the caller can resume with another runNCycles call.
-  bool hitCycleTarget = (cycleTarget_ > 0 && cycleCount >= cycleTarget_);
-  bool realTermination = converged_
-      || (cycleCount >= aphMaxCycles)
-      || (externalTerminateFlag_ && externalTerminateFlag_->load(std::memory_order_relaxed) != 0);
-
-  if (hitCycleTarget && !realTermination) {
+  // preserve state so the caller can resume with another runNCycles call.
+  // Every other exit (convergence, max cycles, the external flag, tau below
+  // its tolerance, a numerical bailout) ends the run.
+  if (pausedAtCycleTarget_) {
     clearCommActive();
   } else {
     signalTermination();
   }
 }
 
+// aph-max-cycles 0 means no limit when stepping with runNCycles (the Python
+// hub); a standalone run stops after the first projection step.
+bool FWAPH::maxCyclesReached() const
+{
+  if (aphMaxCycles <= 0 && cycleTarget_ > 0)
+    return false;
+  return cycleCount >= aphMaxCycles;
+}
+
 int FWAPH::runNCycles(int n)
 {
   // If already at terminal state, don't re-enter the event loop
-  if (converged_ || (aphMaxCycles > 0 && cycleCount >= aphMaxCycles))
-    return 0;
-
   int startCycle = cycleCount;
   cycleTarget_ = cycleCount + n;
+  if (finished_ || converged_ || maxCyclesReached())
+    return 0;
+  pausedAtCycleTarget_ = false;
 
   if (!startupDone_) {
     startupSequence();
@@ -1150,6 +1176,11 @@ int FWAPH::runNCycles(int n)
   terminateFlag = false;
 
   mainEventLoop();
+  // Any exit but the pause at the cycle target, including the wall-clock limit
+  // that returns from mainEventLoop directly, ends the run: the scenarios are
+  // no longer eligible, so another event loop would wait forever.
+  if (!pausedAtCycleTarget_)
+    finished_ = true;
 
   // Don't call terminationSequence here — the caller decides when to finalize.
   // For hub mode, terminationSequence is a no-op anyway.
@@ -1196,27 +1227,6 @@ void FWAPH::getAllLocalProxX(double* buf, int len) const
                              std::to_string(offset) + ", got " + std::to_string(len) + ")");
 }
 
-// The probability-weighted mean of the scenario solutions, which is what PH
-// calls xbar.  APH's z is the projection iterate and is a different object;
-// getAllLocalXbar returns that one.  xbar = x - u, already computed per
-// scenario, so this costs no new state.
-void FWAPH::getAllLocalXmean(double* buf, int len) const
-{
-  int offset = 0;
-  for (int s = 0; s < numSubdomains; ++s) {
-    int n = static_cast<int>(x[s].size());
-    if (offset + n > len)
-      throw std::runtime_error("getAllLocalXmean: buffer too small");
-    if (static_cast<int>(u[s].size()) != n)
-      throw std::runtime_error("getAllLocalXmean: u[s] size differs from x[s]");
-    for (int i = 0; i < n; ++i) buf[offset + i] = x[s][i] - u[s][i];
-    offset += n;
-  }
-  if (offset != len)
-    throw std::runtime_error("getAllLocalXmean: len mismatch (expected " +
-                             std::to_string(offset) + ", got " + std::to_string(len) + ")");
-}
-
 void FWAPH::getAllLocalW(double* buf, int len) const
 {
   int offset = 0;
@@ -1251,7 +1261,7 @@ void FWAPH::getAllLocalRho(double* buf, int len) const
 {
   int offset = 0;
   for (int s = 0; s < numSubdomains; ++s) {
-    const auto& rho = localScenarios()[s].getRho();
+    const auto& rho = effectiveRho(s);
     int n = static_cast<int>(rho.size());
     if (offset + n > len)
       throw std::runtime_error("getAllLocalRho: buffer too small");
@@ -1263,6 +1273,35 @@ void FWAPH::getAllLocalRho(double* buf, int len) const
                              std::to_string(offset) + ", got " + std::to_string(len) + ")");
 }
 
+const std::vector<double>& FWAPH::effectiveRho(int s) const
+{
+  if (s < (int)pendingRho_.size() && pendingRho_[s])
+    return *pendingRho_[s];
+  return localScenarios()[s].getRho();
+}
+
+std::pair<const std::vector<double>&, const std::vector<double>&>
+FWAPH::effectiveNonantBounds(int s) const
+{
+  if (s < (int)pendingBounds_.size() && pendingBounds_[s])
+    return {pendingBounds_[s]->first, pendingBounds_[s]->second};
+  return {localScenarios()[s].getNonantLowerBounds(),
+          localScenarios()[s].getNonantUpperBounds()};
+}
+
+void FWAPH::applyPendingUpdates(int s)
+{
+  if (s < (int)pendingRho_.size() && pendingRho_[s]) {
+    localScenarios()[s].setRho(*pendingRho_[s]);
+    pendingRho_[s].reset();
+  }
+  if (s < (int)pendingBounds_.size() && pendingBounds_[s]) {
+    localScenarios()[s].setNonantBounds(pendingBounds_[s]->first,
+                                        pendingBounds_[s]->second);
+    pendingBounds_[s].reset();
+  }
+}
+
 void FWAPH::setAllLocalRho(const double* buf, int len)
 {
   int offset = 0;
@@ -1271,7 +1310,28 @@ void FWAPH::setAllLocalRho(const double* buf, int len)
     if (offset + n > len)
       throw std::runtime_error("setAllLocalRho: buffer too small");
     std::vector<double> newRho(buf + offset, buf + offset + n);
-    localScenarios()[s].setRho(newRho);
+    // The hub pushes rho every cycle, mostly unchanged; an unchanged one must
+    // not touch the solver objects (it would rebuild their objectives).
+    // What the solvers already have: drop any held update, write nothing.
+    if (newRho == localScenarios()[s].getRho()) {
+      if (s < (int)pendingRho_.size())
+        pendingRho_[s].reset();
+      offset += n;
+      continue;
+    }
+    if (newRho == effectiveRho(s)) {  // the update already held
+      offset += n;
+      continue;
+    }
+    if (isInSet(s, active)) {
+      pendingRho_.resize(numSubdomains);
+      pendingRho_[s] = std::move(newRho);
+    } else {
+      localScenarios()[s].setRho(newRho);
+      // a held older update must not be applied over this one
+      if (s < (int)pendingRho_.size())
+        pendingRho_[s].reset();
+    }
     offset += n;
   }
   if (offset != len)
@@ -1320,7 +1380,7 @@ void FWAPH::freezeOmicron(double multiplier)
   double localSum = 0.0;
   int    localCnt = 0;
   for (int s = 0; s < numSubdomains; ++s) {
-    const auto& rhoS = localScenarios()[s].getRho();
+    const auto& rhoS = effectiveRho(s);
     std::vector<double> o(rhoS.size());
     for (size_t i = 0; i < rhoS.size(); ++i) {
       o[i] = multiplier * rhoS[i];
@@ -1366,19 +1426,19 @@ void FWAPH::freezeOmicron(double multiplier)
   }
 
   double localMean = (localCnt > 0) ? (localSum / localCnt) : 0.0;
-  global_toc("omicron frozen: multiplier=" + std::to_string(multiplier) +
-             " cycle=" + std::to_string(cycleCount) +
-             " localMin=" + std::to_string(localMin) +
-             " localMax=" + std::to_string(localMax) +
-             " localMean=" + std::to_string(localMean));
+  if (verbosity >= 1)
+    global_toc("omicron frozen: multiplier=" + std::to_string(multiplier) +
+               " cycle=" + std::to_string(cycleCount) +
+               " localMin=" + std::to_string(localMin) +
+               " localMax=" + std::to_string(localMax) +
+               " localMean=" + std::to_string(localMean));
 }
 
 void FWAPH::getAllLocalNonantBounds(double* lbBuf, double* ubBuf, int len) const
 {
   int offset = 0;
   for (int s = 0; s < numSubdomains; ++s) {
-    const auto& lb = localScenarios()[s].getNonantLowerBounds();
-    const auto& ub = localScenarios()[s].getNonantUpperBounds();
+    const auto [lb, ub] = effectiveNonantBounds(s);
     int n = static_cast<int>(lb.size());
     if (offset + n > len)
       throw std::runtime_error("getAllLocalNonantBounds: buffer too small");
@@ -1402,7 +1462,30 @@ void FWAPH::setAllLocalNonantBounds(const double* lbBuf, const double* ubBuf, in
       throw std::runtime_error("setAllLocalNonantBounds: buffer too small");
     std::vector<double> lb(lbBuf + offset, lbBuf + offset + n);
     std::vector<double> ub(ubBuf + offset, ubBuf + offset + n);
-    localScenarios()[s].setNonantBounds(lb, ub);
+    // As for rho: the hub pushes every bound every cycle, and rewriting an
+    // unchanged bound can discard a backend's MIP start.
+    // What the solvers already have: drop any held update, write nothing.
+    if (lb == localScenarios()[s].getNonantLowerBounds() &&
+        ub == localScenarios()[s].getNonantUpperBounds()) {
+      if (s < (int)pendingBounds_.size())
+        pendingBounds_[s].reset();
+      offset += n;
+      continue;
+    }
+    const auto [heldLb, heldUb] = effectiveNonantBounds(s);
+    if (lb == heldLb && ub == heldUb) {  // the update already held
+      offset += n;
+      continue;
+    }
+    if (isInSet(s, active)) {
+      pendingBounds_.resize(numSubdomains);
+      pendingBounds_[s] = std::make_pair(std::move(lb), std::move(ub));
+    } else {
+      localScenarios()[s].setNonantBounds(lb, ub);
+      // a held older update must not be applied over this one
+      if (s < (int)pendingBounds_.size())
+        pendingBounds_[s].reset();
+    }
     offset += n;
   }
   if (offset != len)

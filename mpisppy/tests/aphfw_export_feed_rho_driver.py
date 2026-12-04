@@ -38,6 +38,7 @@ from mpisppy.tests.examples.farmer import (
     scenario_creator,
     scenario_denouement,
 )
+from mpisppy.tests.utils import aphfw_test_solver
 
 NUM_SCENS = 3
 MAX_CYCLES = 40
@@ -147,10 +148,10 @@ class ExportFeedOpt(APHFWOpt):
 def _make_options():
     all_scenario_names = [f"Scenario{i}" for i in range(NUM_SCENS)]
     options = {
-        "solver_name": "gurobi",
+        "solver_name": aphfw_test_solver(),
         "defaultPHrho": 1.0,
         "convthresh": 0,
-        "PHIterLimit": 0,
+        "PHIterLimit": MAX_CYCLES,
         "time_limit": 600,
         "verbose": False,
         "display_progress": False,
@@ -168,12 +169,11 @@ def _make_options():
         # aphfw-specific
         "aphfw_fw_tmax": 2,
         "aphfw_fw_tau": 0.01,
-        "aphfw_max_cycles": MAX_CYCLES,
         # Loose enough that APH does not stop before the residuals get small.
-        "aphfw_primal_term_thresh": 1e-8,
-        "aphfw_dual_term_thresh": 1e-8,
-        "aphfw_display_progress": False,
-        "aphfw_block_sync": True,
+        "aph_primal_term_thresh": 1e-8,
+        "aph_dual_term_thresh": 1e-8,
+        "aph_display_progress": False,
+        "aph_block_sync": True,
         "aphfw_verbosity": 0,
     }
     kwargs = dict(

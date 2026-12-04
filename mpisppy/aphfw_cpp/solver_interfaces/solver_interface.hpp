@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #ifndef SOLVER_INTERFACE_HPP
 #define SOLVER_INTERFACE_HPP
 
@@ -39,11 +47,7 @@ Note that nontant var values are supplied to the caller in a dense
 vector via a copy operation.
 The caller is expected to not know,
 or care, about where the nonant values are in the solver's version of the
-model. However, if for debugging or something, the caller wants to
-know the name of a nonant var, they need to use the position in the
-nonant vector (call it pos). They can then use the function
-nonantPositionToName(pos) to get the variable name used in the
-original mps file.
+model.
 
 The values for dense vectors W, rho, and z are supplied by the
 caller. A pointer to W and z vectors should be obtained from the
@@ -91,7 +95,6 @@ class SolverInterface {
 public:
   SolverInterface(const std::string& scenarioName);
   virtual ~SolverInterface() = default;
-  virtual void pprint(std::ostream& out) const;
   
   // this class and it's children are move-only
   SolverInterface(const SolverInterface&) = delete;
@@ -117,7 +120,6 @@ public:
     return scenarioName;
   }
   virtual std::string getVarName(const size_t i) const = 0; // all vars
-  virtual std::vector<double> copyNonantSolution() const = 0;
   virtual std::vector<double> copyEntireSolution() const = 0;
   virtual void extractNonantSolution(std::vector<double>& nonantSolution) const = 0;
   virtual void extractNodeSolution(const std::string nodeName,
@@ -221,11 +223,6 @@ public:
     return *zPtr;
   }  
   // from here down are functions the caller should rarely, if ever, need.
-  virtual void printSolution() = 0;
-  void printNodeDataMaps();
-  void printNonantSolutionVector();
-  virtual void nonantSolutionVectorToCsv(std::string fileName) const = 0;
-  std::string nonantPositionToName(int pos) const;
   virtual void exportModel(const std::string fname) = 0;  // have an mps file name suffix
   virtual bool setStartAtCurrent() = 0;  // sets the starting soln using current soln, if possible
 

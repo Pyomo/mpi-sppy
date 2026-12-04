@@ -1,3 +1,13 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
+// originally contributed by Jonathan Eckstein
+
 #pragma once
 
 #include "groupController.hpp"
@@ -11,7 +21,9 @@
   Notes:
   - Be careful about scenario numbers vs indexes (global and local):
     = the names themselves could be one-based (which doesn't matter much),
-    = we have a set of local scenario indexes with values that are global.
+    = we have a set of local scenario indexes with values that are global,
+      except under explicit scenario names (setExplicitScenarioNames), where
+      the values are 0, 1, ... on each rank.
     = we have a vector called localScenarios (so that index is local)
     = int s is always a local index !!!  (otherwise say int sGlobal)
  */
@@ -32,7 +44,8 @@ public:
   void setup(Config& cfg) override;
 
   // Set an explicit scenario assignment for this rank (call before setup).
-  // When set, setup() uses these names instead of evenSplit.
+  // When set, setup() uses these names instead of evenSplit and the problem
+  // directory need hold only this rank's scenarios.
   void setExplicitScenarioNames(std::vector<std::string> names) {
     explicitScenarioNames_ = std::move(names);
   }

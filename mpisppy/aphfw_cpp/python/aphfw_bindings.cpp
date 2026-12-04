@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 // pybind11 bindings for aphfw C++ library
 // Exposes FWAPH for use as an mpi-sppy hub
 
@@ -14,6 +22,8 @@
 
 #include <mpi.h>
 #include <atomic>
+#include <cstdint>
+#include <type_traits>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -21,14 +31,24 @@
 namespace py = pybind11;
 
 // Convert a Python mpi4py communicator handle to MPI_Comm.
-// mpi4py._handleof(comm) returns an integer (the address of the
-// ompi_communicator_t for OpenMPI, or the integer handle for MPICH).
+// mpi4py._handleof(comm) returns an integer: the address of the
+// ompi_communicator_t for Open MPI, where MPI_Comm is a pointer, or the
+// integer handle itself for MPICH and its derivatives, where MPI_Comm is an
+// int.  The cast has to match.
+template <typename Comm>
+static Comm handle_to_comm(std::uintptr_t handle)
+{
+    if constexpr (std::is_pointer_v<Comm>)
+        return reinterpret_cast<Comm>(handle);
+    else
+        return static_cast<Comm>(handle);
+}
+
 static MPI_Comm py_comm_to_mpi(py::handle py_comm)
 {
     py::module_ mpi4py = py::module_::import("mpi4py.MPI");
     py::object handle = mpi4py.attr("_handleof")(py_comm);
-    std::uintptr_t addr = handle.cast<std::uintptr_t>();
-    return reinterpret_cast<MPI_Comm>(addr);
+    return handle_to_comm<MPI_Comm>(handle.cast<std::uintptr_t>());
 }
 
 
@@ -42,9 +62,11 @@ public:
     // and a dict of config options.
     // If set_explicit_scenario_names was called before init, apply the names
     // after creating the controller but before setup.
+    // start_seconds is the time the C++ clock starts from (see GlobalTimer).
     void init(py::handle py_comm,
               const std::string& problem_dir,
-              py::dict config_dict)
+              py::dict config_dict,
+              double start_seconds)
     {
         comm_ = py_comm_to_mpi(py_comm);
 
@@ -52,7 +74,7 @@ public:
         MPI_Comm_rank(comm_, &rank);
 
         // Set up the global timer
-        timer_ = std::make_unique<GlobalTimer>(rank);
+        timer_ = std::make_unique<GlobalTimer>(rank, start_seconds);
         install_global_timer(timer_.get());
 
         controller_ = std::make_unique<FWAPH>();
@@ -84,12 +106,10 @@ public:
                 if (c == '_') c = '-';
             }
 
-            // Handle boolean values specially
+            // Bools are CLI11 flags; pass false explicitly, since omitting the
+            // flag would leave a default-true option on.
             if (py::isinstance<py::bool_>(val)) {
-                if (val.cast<bool>()) {
-                    arg_strings.push_back(flag);
-                }
-                // false bools: just omit the flag
+                arg_strings.push_back(flag + (val.cast<bool>() ? "" : "=false"));
             } else {
                 arg_strings.push_back(flag);
                 arg_strings.push_back(py::str(val).cast<std::string>());
@@ -159,16 +179,6 @@ public:
         if (info.ndim != 1)
             throw std::runtime_error("get_all_local_prox_x: expected 1-D array");
         controller_->getAllLocalProxX(
-            static_cast<double*>(info.ptr),
-            static_cast<int>(info.shape[0]));
-    }
-
-    void get_all_local_xmean(py::array_t<double> buf) {
-        check_initialized();
-        auto info = buf.request();
-        if (info.ndim != 1)
-            throw std::runtime_error("get_all_local_xmean: expected 1-D array");
-        controller_->getAllLocalXmean(
             static_cast<double*>(info.ptr),
             static_cast<int>(info.shape[0]));
     }
@@ -271,6 +281,11 @@ public:
         return controller_->getCurrentCycle();
     }
 
+    int get_cycle_trigger() const {
+        check_initialized();
+        return controller_->getCycleTrigger();
+    }
+
     std::vector<std::string> get_local_scenario_names() const {
         check_initialized();
         return controller_->getLocalScenarioNames();
@@ -299,16 +314,6 @@ public:
             // Defer until init() creates the controller
             deferred_scenario_names_ = std::move(names);
         }
-    }
-
-    void print_results() {
-        check_initialized();
-        controller_->printResults();
-    }
-
-    void print_run_statistics() {
-        check_initialized();
-        controller_->printRunStatistics();
     }
 
     void save_w_trace() {
@@ -346,11 +351,27 @@ private:
 PYBIND11_MODULE(aphfw_cpp, m) {
     m.doc() = "C++ FW-APH algorithm for mpi-sppy integration";
 
+    // The solver this build does its solves with; the module is built for
+    // exactly one.  Same names as build.py's --solver.
+#if defined(USE_GUROBI)
+    m.attr("solver_name") = "gurobi";
+#elif defined(USE_CPLEX)
+    m.attr("solver_name") = "cplex";
+#elif defined(USE_XPRESS)
+    m.attr("solver_name") = "xpress";
+#elif defined(USE_HIGHS)
+    m.attr("solver_name") = "highs";
+#else
+#error "aphfw_cpp must be built for one of Gurobi, CPLEX, Xpress or HiGHS"
+#endif
+
     py::class_<APHFWLibrary>(m, "APHFWLibrary")
         .def(py::init<>())
         .def("init", &APHFWLibrary::init,
              py::arg("comm"), py::arg("problem_dir"), py::arg("config_dict"),
-             "Initialize FWAPH with MPI comm, problem directory, and config options")
+             py::arg("start_seconds") = 0.0,
+             "Initialize FWAPH with MPI comm, problem directory, and config "
+             "options; the C++ clock starts at start_seconds")
         .def("set_hub_mode", &APHFWLibrary::set_hub_mode)
         .def("set_external_terminate_flag", &APHFWLibrary::set_external_terminate_flag,
              "Set pointer to external atomic<int> terminate flag (pass ctypes.addressof)")
@@ -362,9 +383,6 @@ PYBIND11_MODULE(aphfw_cpp, m) {
         .def("get_all_local_prox_x", &APHFWLibrary::get_all_local_prox_x,
              "Fill numpy array with the proximal minimizers the algorithm "
              "iterates on (what the dynamic rho extensions want)")
-        .def("get_all_local_xmean", &APHFWLibrary::get_all_local_xmean,
-             "Fill numpy array with the probability-weighted mean of the "
-             "scenario solutions (PH's xbar; APH's z is a different object)")
         .def("get_all_local_w", &APHFWLibrary::get_all_local_w,
              "Fill numpy array with all local W values")
         .def("get_all_local_xbar", &APHFWLibrary::get_all_local_xbar,
@@ -385,6 +403,8 @@ PYBIND11_MODULE(aphfw_cpp, m) {
              "Update nonant bounds for all local scenarios from numpy arrays")
         .def("is_converged", &APHFWLibrary::is_converged)
         .def("get_current_cycle", &APHFWLibrary::get_current_cycle)
+        .def("get_cycle_trigger", &APHFWLibrary::get_cycle_trigger,
+             "Number of solved scenarios, over all ranks, that trigger a projection")
         .def("get_local_scenario_names", &APHFWLibrary::get_local_scenario_names)
         .def("get_local_nonant_length", &APHFWLibrary::get_local_nonant_length)
         .def("get_current_lagrangian_bound", &APHFWLibrary::get_current_lagrangian_bound)
@@ -393,8 +413,6 @@ PYBIND11_MODULE(aphfw_cpp, m) {
              "and return the reduced expected bound. Collective over the "
              "communicator passed to init(): all ranks must call it.")
         .def("set_explicit_scenario_names", &APHFWLibrary::set_explicit_scenario_names)
-        .def("print_results", &APHFWLibrary::print_results)
-        .def("print_run_statistics", &APHFWLibrary::print_run_statistics)
         .def("save_w_trace", &APHFWLibrary::save_w_trace)
         .def("finalize", &APHFWLibrary::finalize);
 }

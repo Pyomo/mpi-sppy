@@ -185,31 +185,6 @@ class Hub(SPCommunicator):
         self.put_send_buffer(my_bounds, Field.BEST_OBJECTIVE_BOUNDS)
         return
 
-    def register_receive_fields(self):
-        """ Figure out what types of spokes we have,
-        and sort them into the appropriate classes.
-
-        Note:
-            Some spokes may be multiple types (e.g. outerbound and nonant),
-            though not all combinations are supported.
-        """
-        super().register_receive_fields()
-
-        # Not all opt classes may have extensions
-        if getattr(self.opt, "extensions", None) is not None:
-            self.opt.extobject.register_receive_fields()
-
-        return
-
-    def register_send_fields(self):
-        super().register_send_fields()
-
-        # Not all opt classes may have extensions
-        if getattr(self.opt, "extensions", None) is not None:
-            self.opt.extobject.register_send_fields()
-
-        return
-
     def send_terminate(self):
         """ Send an array of zeros with a -1 appended to the
             end to indicate termination. This function puts to the local
@@ -580,7 +555,9 @@ class APHFWHub(PHHub):
     Sends NONANT and DUALS fields to spokes, read from the C++ side.
     """
 
-    _hub_algo_best_bound_provider = True
+    # In hub mode the C++ computes a Lagrangian bound only at iteration 0 (and
+    # at the end with --aphfw-final-lagrangian), so the bound needs spokes.
+    _hub_algo_best_bound_provider = False
 
     # Symbol shown in the inter-cylinder trace's outer-bound column when this
     # hub is the source of the best bound (otherwise the hub's own bounds show
@@ -595,7 +572,7 @@ class APHFWHub(PHHub):
     def current_iteration(self):
         if self.opt._cpp is not None:
             return self.opt._cpp.get_current_cycle()
-        return 0
+        return self.opt._final_cycle  # after finalize
 
     def sync_bounds(self):
         """Update BestOuterBound from C++ *before* sending to spokes.
@@ -651,27 +628,13 @@ class APHFWHub(PHHub):
         self.put_send_buffer(nonant_buf, self.nonant_field)
 
     def send_ws(self):
-        """Send C++ W (dual) values to spokes (replaces Pyomo-based version).
-
-        If obj-scale was used, W values are in the scaled space and must
-        be unscaled before sending to spokes (which use the original objective).
-        """
+        """Send C++ W (dual) values to spokes (replaces Pyomo-based version)."""
         opt = self.opt
         if opt._cpp is None:
             return
         n = opt._local_nonant_length
         w_tmp = np.empty(n, dtype=np.float64)
         opt._cpp.get_all_local_w(w_tmp)
-
-        # Unscale W if obj-scale was applied
-        cfg = opt.options.get("cfg", None)
-        obj_scale = 1.0
-        if cfg is not None and hasattr(cfg, "aphfw_obj_scale"):
-            obj_scale = cfg.aphfw_obj_scale
-        elif "aphfw_obj_scale" in opt.options:
-            obj_scale = opt.options["aphfw_obj_scale"]
-        if obj_scale != 1.0 and obj_scale != 0.0:
-            w_tmp /= obj_scale
 
         w_buf = self.send_buffers[Field.DUALS]
         w_buf[:n] = w_tmp
@@ -682,7 +645,10 @@ class APHFWHub(PHHub):
 
         The parent PHHub.finalize calls post_loops → Eobjective which needs
         ALL Pyomo variables solved, but C++ only exports nonant values.
-        We skip this since objective values come from C++.
+        We skip this since objective values come from C++.  The C++ side is
+        finalized here, which writes its trace files and removes the scenario
+        files.
         """
         self.opt._write_back_to_pyomo()
+        self.opt.aphfw_finalize()
         return None

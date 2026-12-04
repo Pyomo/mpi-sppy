@@ -1,3 +1,11 @@
+///////////////////////////////////////////////////////////////////////////////
+// mpi-sppy: MPI-based Stochastic Programming in PYthon
+//
+// Copyright (c) 2024, Lawrence Livermore National Security, LLC, Alliance for
+// Sustainable Energy, LLC, The Regents of the University of California, et al.
+// All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
+// full copyright and license information.
+///////////////////////////////////////////////////////////////////////////////
 #ifndef XPRESS_INTERFACE_HPP
 #define XPRESS_INTERFACE_HPP
 
@@ -44,7 +52,6 @@ public:
   std::string getVarName(const size_t i) const override {
     return varNames_[i];
   }
-  virtual std::vector<double> copyNonantSolution() const override;
   virtual std::vector<double> copyEntireSolution() const override;
   virtual void extractNonantSolution(std::vector<double>& nonantSolution) const override;
   virtual void extractNodeSolution(const std::string nodeName,
@@ -63,8 +70,6 @@ public:
   void setXpressIntControl(int control, int value);
   void setXpressDblControl(int control, double value);
 
-  void printSolution() override;
-  void nonantSolutionVectorToCsv(std::string fileName) const override;
   void exportModel(const std::string fname) override;
   bool setStartAtCurrent() override;
 
