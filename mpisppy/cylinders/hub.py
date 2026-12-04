@@ -185,31 +185,6 @@ class Hub(SPCommunicator):
         self.put_send_buffer(my_bounds, Field.BEST_OBJECTIVE_BOUNDS)
         return
 
-    def register_receive_fields(self):
-        """ Figure out what types of spokes we have,
-        and sort them into the appropriate classes.
-
-        Note:
-            Some spokes may be multiple types (e.g. outerbound and nonant),
-            though not all combinations are supported.
-        """
-        super().register_receive_fields()
-
-        # Not all opt classes may have extensions
-        if getattr(self.opt, "extensions", None) is not None:
-            self.opt.extobject.register_receive_fields()
-
-        return
-
-    def register_send_fields(self):
-        super().register_send_fields()
-
-        # Not all opt classes may have extensions
-        if getattr(self.opt, "extensions", None) is not None:
-            self.opt.extobject.register_send_fields()
-
-        return
-
     def send_terminate(self):
         """ Send an array of zeros with a -1 appended to the
             end to indicate termination. This function puts to the local
