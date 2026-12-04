@@ -721,6 +721,10 @@ class SPCommunicator:
     def register_send_fields(self) -> None:
         for field in self.send_fields:
             self.register_send_field(field)
+        # Any cylinder, hub or spoke, may carry extensions that send fields
+        # of their own; not all opt classes have extensions.
+        if getattr(self.opt, "extensions", None) is not None:
+            self.opt.extobject.register_send_fields()
 
     def register_receive_fields(self) -> None:
         # print(f"{self.__class__.__name__}: {self.receive_fields=}")
@@ -743,6 +747,10 @@ class SPCommunicator:
                     # overlap map on the unequal-rank path (see there).
                     buff = self.register_recv_field(field, strata_rank)
                     self.receive_field_spcomms[field].append((strata_rank, cls, buff))
+        # Extensions that read fields (e.g. GradRho's BEST_XHAT) register
+        # them here, on whichever cylinder carries them.
+        if getattr(self.opt, "extensions", None) is not None:
+            self.opt.extobject.register_receive_fields()
 
     def put_send_buffer(self, buf: SendArray, field: Field):
         """ Put the specified values into the specified locally-owned buffer
