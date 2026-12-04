@@ -557,6 +557,22 @@ class TestConfigChecker(unittest.TestCase):
     def test_checkpoint_flags_default_off_does_not_raise(self):
         self._make_checkpoint_cfg().checker()
 
+    def test_checkpoint_nl_validation_opt_out_parses_and_is_forwarded(self):
+        from mpisppy.utils.cfg_vanilla import add_checkpointing
+
+        cfg = self._make_checkpoint_cfg(checkpoint_dir="somewhere")
+        self.assertFalse(cfg.disable_checkpoint_nl_fingerprint)
+        with patch("sys.argv", ["prog", "--disable-checkpoint-nl-fingerprint"]):
+            cfg.parse_command_line("prog")
+        self.assertTrue(cfg.disable_checkpoint_nl_fingerprint)
+        cfg.checker()
+        cylinder = {"opt_kwargs": {"options": {}}}
+        cylinder = add_checkpointing(cylinder, cfg)
+        options = cylinder["opt_kwargs"]["options"]
+        self.assertTrue(options["disable_checkpoint_nl_fingerprint"])
+        self.assertNotIn("disable_checkpoint_nl_fingerprint",
+                         options["checkpoint_structural_cfg"])
+
 
 class TestSharedOptionsLogDir(unittest.TestCase):
     """Tests for solver_log_dir propagation through cfg_vanilla.shared_options."""
