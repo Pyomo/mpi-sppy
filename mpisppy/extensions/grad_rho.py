@@ -43,6 +43,9 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
 
         self.eval_at_xhat = cfg.eval_at_xhat
         self.indep_denom = cfg.indep_denom
+        # The BEST_XHAT receive buffer; register_receive_fields sets it, and
+        # only when eval_at_xhat asks for the gradient at the incumbent.
+        self.best_xhat_buf = None
         # remembers the last reported zero-rho count to avoid log spam
         self._rho_report_state = {}
 
@@ -186,8 +189,8 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
 
         grads = {}
 
-        if self.eval_at_xhat:
-            if True not in np.isnan(self.best_xhat_buf.value_array()):
+        if self.eval_at_xhat and xhat is not None:
+            if True not in np.isnan(xhat):
                 # The cached gradient expressions reference per-sub-scenario
                 # nonant Vars (singletons for unbundled scenarios). All Vars
                 # in a consensus group are equal at an NA-feasible xhat, so
@@ -256,7 +259,16 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
             loc_denom = {s: self._scen_dep_denom(s)
                            for s in opt.local_scenarios.values()}
 
-        costs = {s: self._eval_grad_exprs(s, self.best_xhat_buf.value_array())
+        if self.eval_at_xhat and self.best_xhat_buf is None:
+            # register_receive_fields sets the buffer; it did not run on
+            # this cylinder, or this run has no cylinders.
+            raise RuntimeError(
+                "GradRho with eval_at_xhat never registered a BEST_XHAT buffer; "
+                "it has to run in a hub or spoke (WheelSpinner) alongside "
+                "exactly one xhat spoke")
+        xhat = (self.best_xhat_buf.value_array()
+                if self.best_xhat_buf is not None else None)
+        costs = {s: self._eval_grad_exprs(s, xhat)
                      for s in opt.local_scenarios.values()}
 
         local_nodenames = []
@@ -417,11 +429,12 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
         if not self._dynamic_updates_enabled():
             return
         self.update_caches()
-        self.opt.spcomm.get_receive_buffer(
-            self.best_xhat_buf,
-            Field.BEST_XHAT,
-            self.best_xhat_spoke_index,
-        )
+        if self.best_xhat_buf is not None:
+            self.opt.spcomm.get_receive_buffer(
+                self.best_xhat_buf,
+                Field.BEST_XHAT,
+                self.best_xhat_spoke_index,
+            )
         if self._update_recommended():
             self.compute_and_update_rho()
 
@@ -432,9 +445,17 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
         pass
 
     def register_receive_fields(self):
+        # Only eval_at_xhat reads the incumbent; otherwise the gradient is
+        # taken at the current values and no xhat spoke is needed.
+        if not self.eval_at_xhat:
+            return
         spcomm = self.opt.spcomm
-        best_xhat_ranks = spcomm.fields_to_ranks[Field.BEST_XHAT]
-        assert len(best_xhat_ranks) == 1
+        best_xhat_ranks = spcomm.fields_to_ranks.get(Field.BEST_XHAT, [])
+        if len(best_xhat_ranks) != 1:
+            raise RuntimeError(
+                "GradRho with eval_at_xhat needs exactly one cylinder that "
+                f"publishes the incumbent (BEST_XHAT), found {len(best_xhat_ranks)}; "
+                "use exactly one xhat spoke (e.g. --xhatshuffle)")
         index = best_xhat_ranks[0]
 
         self.best_xhat_spoke_index = index

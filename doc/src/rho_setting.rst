@@ -109,6 +109,11 @@ A detailed example is in ``examples.farmer.CI.farmer_rho_demo.py``.
 The ``--grad-rho-multiplier`` option provides a cumulative multiplier
 applied when rho is set or updated.
 
+By default the gradient is taken at the current iterate. With
+``--eval-at-xhat`` it is taken at the best xhat found so far, once there
+is one; this needs exactly one xhat spoke (``--xhatshuffle``,
+``--xhatxbar`` or ``--xhatlshaped``).
+
 Dynamic Rho Updates
 -------------------
 
