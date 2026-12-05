@@ -208,6 +208,7 @@ NEEDS_INNER_BOUND = frozenset({"--eval-at-xhat"})
 # spoke but sends Field.XFEAS, not BEST_XHAT, so it does NOT satisfy
 # NEEDS_INNER_BOUND -- which is why this is its own set and not
 # `bound == "inner"`.
+# Must match Config.XHAT_SPOKES (checked by ootb_validate).
 BEST_XHAT_SPOKES = frozenset({
     "--xhatshuffle", "--xhatxbar", "--xhatlshaped",
 })

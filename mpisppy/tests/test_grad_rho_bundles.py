@@ -425,7 +425,7 @@ class TestBundledRhoMatchesUnbundledMean(unittest.TestCase):
         g = _make_full_grad_rho(self._build_unbundled())
         g.eval_at_xhat = True
         g._get_grad_exprs()
-        with self.assertRaisesRegex(RuntimeError, "no BEST_XHAT buffer"):
+        with self.assertRaisesRegex(RuntimeError, "never registered a BEST_XHAT buffer"):
             g._compute_and_update_rho()
 
     def test_bundle_rho_equals_unbundled_mean(self):

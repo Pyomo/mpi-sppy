@@ -78,6 +78,11 @@ class Config(pyofig.ConfigDict):
     HUBS = ["APH", "subgradient_hub", "fwph_hub", "aphfw_hub", "ph_primal_hub",
             "lshaped_hub", "cg_hub", "dualcg_hub", "fwph_objgap_hub"]
 
+    # The spokes that publish the incumbent (Field.BEST_XHAT). checker() uses
+    # it for --eval-at-xhat, and out_of_the_box.BEST_XHAT_SPOKES has to agree;
+    # the OOTB validator checks the two against each other.
+    XHAT_SPOKES = ["xhatshuffle", "xhatxbar", "xhatlshaped"]
+
     # remember that the parent uses slots
 
     #===============
@@ -215,11 +220,11 @@ class Config(pyofig.ConfigDict):
             for k in ("out_of_the_box", "out_of_the_box_minus", "out_of_the_box_plus"))
         if self.get("grad_rho") and self.get("eval_at_xhat") \
                 and not self.get("EF") and not ootb_pending:
-            xhat_spokes = [name for name in ("xhatshuffle", "xhatxbar", "xhatlshaped")
-                           if self.get(name)]
+            xhat_spokes = [name for name in Config.XHAT_SPOKES if self.get(name)]
             if len(xhat_spokes) != 1:
+                choices = ", ".join("--" + n for n in Config.XHAT_SPOKES)
                 _bad_options("--grad-rho with --eval-at-xhat needs exactly one xhat spoke "
-                             "(--xhatshuffle, --xhatxbar or --xhatlshaped); "
+                             f"(one of {choices}); "
                              f"got {len(xhat_spokes)}"
                              + (f": {', '.join('--' + n for n in xhat_spokes)}" if xhat_spokes else ""))
 

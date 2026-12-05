@@ -263,8 +263,9 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
             # register_receive_fields sets the buffer; it did not run on
             # this cylinder, or this run has no cylinders.
             raise RuntimeError(
-                "GradRho with eval_at_xhat has no BEST_XHAT buffer: it needs "
-                "to run in a hub or spoke alongside exactly one xhat spoke")
+                "GradRho with eval_at_xhat never registered a BEST_XHAT buffer; "
+                "it has to run in a hub or spoke (WheelSpinner) alongside "
+                "exactly one xhat spoke")
         xhat = (self.best_xhat_buf.value_array()
                 if self.best_xhat_buf is not None else None)
         costs = {s: self._eval_grad_exprs(s, xhat)

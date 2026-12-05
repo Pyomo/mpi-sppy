@@ -515,7 +515,7 @@ class TestConfigChecker(unittest.TestCase):
         cfg = self._make_rho_cfg(grad_rho=True)
         cfg.add_to_config("eval_at_xhat", description="x", domain=bool,
                           default=eval_at_xhat, argparse=False)
-        for name in ("xhatshuffle", "xhatxbar", "xhatlshaped"):
+        for name in Config.XHAT_SPOKES:
             cfg.add_to_config(name, description=name, domain=bool,
                               default=name in xhat_spokes, argparse=False)
         return cfg
@@ -525,7 +525,7 @@ class TestConfigChecker(unittest.TestCase):
         self._make_grad_rho_cfg(eval_at_xhat=False).checker()
 
     def test_eval_at_xhat_with_one_xhat_spoke_does_not_raise(self):
-        for name in ("xhatshuffle", "xhatxbar", "xhatlshaped"):
+        for name in Config.XHAT_SPOKES:
             with self.subTest(name=name):
                 self._make_grad_rho_cfg(True, (name,)).checker()
 
