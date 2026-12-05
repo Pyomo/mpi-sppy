@@ -198,8 +198,9 @@ DECOMPOSITION_FLAGS = SPOKE_FLAGS | HUB_FLAGS
 # Options that read the incumbent (Field.BEST_XHAT). Config.checker() refuses
 # them unless exactly one spoke publishes one, so OOTB must neither add these
 # to a roster without one nor build such a roster under one the user set.
-# --grad-rho reads the incumbent only with --eval-at-xhat (#973); without it,
-# and --sensi-rho, --sep-rho and the dynamic-rho flags, need no xhat spoke.
+# --grad-rho reads the incumbent only with --eval-at-xhat (#973), and
+# --eval-at-xhat reads nothing without --grad-rho (see _reads_incumbent);
+# --sensi-rho, --sep-rho and the dynamic-rho flags need no xhat spoke.
 NEEDS_INNER_BOUND = frozenset({"--eval-at-xhat"})
 
 # Spokes that publish Field.BEST_XHAT: the xhat family, whose base class
@@ -210,6 +211,36 @@ NEEDS_INNER_BOUND = frozenset({"--eval-at-xhat"})
 BEST_XHAT_SPOKES = frozenset({
     "--xhatshuffle", "--xhatxbar", "--xhatlshaped",
 })
+
+
+# The option that turns on reading the incumbent, and the rho setter it needs:
+# --eval-at-xhat changes nothing unless --grad-rho is on as well.
+INCUMBENT_READER = "--grad-rho"
+
+
+def _policy_sets(flag, facts, policy) -> bool:
+    """True if step 6 would add `flag` from the policy: some option category or
+    additional option names it and no user flag supersedes it."""
+    entries = [c for n, c in policy.get("option_categories", {}).items()
+               if not n.startswith("_")]
+    entries += policy.get("additional_options", {}).get("options", [])
+    return any(e["flag"] == flag
+               and not any(f in facts.user_flags
+                           for f in e.get("superseded_by", [e["flag"]]))
+               for e in entries)
+
+
+def _reads_incumbent(facts, policy) -> tuple:
+    """(any, user's): whether the run will read the incumbent, i.e. end up
+    with --grad-rho and an option in NEEDS_INNER_BOUND, from the user or the
+    policy; and whether that option is one the user set."""
+    def on(flag):
+        return flag in facts.user_flags or _policy_sets(flag, facts, policy)
+    if not on(INCUMBENT_READER):
+        return False, False
+    user = bool(facts.user_flags & NEEDS_INNER_BOUND)
+    return user or any(_policy_sets(f, facts, policy)
+                       for f in NEEDS_INNER_BOUND), user
 
 
 def _requested_cylinders(user_flags) -> int:
@@ -399,6 +430,18 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     max_cyl = ladder["max_cylinders"]
     min_rpc = policy["rank_allocation"]["min_ranks_per_cylinder"]
     all_rungs = sorted(ladder["rungs"], key=lambda r: r["priority"])
+    # GradRho reads the incumbent from exactly one spoke (Config.checker()
+    # refuses two), so when the run will read it, offer the ladder at most one
+    # xhat rung: none if the user set an xhat spoke, else the highest-priority
+    # one. Pruning after the roster was built left rank splits that do not run.
+    reads_incumbent, user_reads_incumbent = _reads_incumbent(facts, policy)
+    if reads_incumbent:
+        user_xhat = facts.user_flags & BEST_XHAT_SPOKES
+        xhat_rungs = [r for r in all_rungs if r["flag"] in BEST_XHAT_SPOKES]
+        allowed = ({r["flag"] for r in xhat_rungs if r["flag"] in user_xhat}
+                   if user_xhat else {r["flag"] for r in xhat_rungs[:1]})
+        all_rungs = [r for r in all_rungs
+                     if r["flag"] not in BEST_XHAT_SPOKES or r["flag"] in allowed]
     need = dict(ladder["core_roster_min"])       # e.g. {"outer": 1, "inner": 1}
     # A spoke the user set is a cylinder whether or not it is on the ladder
     # (see off_ladder below), so it is spending rank budget before the
@@ -479,7 +522,7 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     # BEST_XHAT. OOTB's own such options are skipped in step 6, but the user's
     # cannot be taken back, and trimming away the xhat spoke under one left
     # the run to die in do_decomp.
-    if (facts.user_flags & NEEDS_INNER_BOUND) and not (
+    if user_reads_incumbent and not (
             (user_spokes | {r["flag"] for r in chosen}) & BEST_XHAT_SPOKES):
         want = next((r for r in all_rungs
                      if r["flag"] in BEST_XHAT_SPOKES), None)
@@ -519,25 +562,6 @@ def recommend(facts: Facts, policy: dict) -> Decision:
                        f"EF solver ({d.chosen_solver})")
             d.num_cylinders = 1
             return d
-
-    # ...and exactly one: GradRho reads the incumbent from a single spoke, so
-    # Config.checker() refuses two. Keep the user's xhat spoke if they set
-    # one, else OOTB's highest-priority one; a user who set two gets the
-    # checker's error.
-    if facts.user_flags & NEEDS_INNER_BOUND:
-        ootb_xhats = sorted((r for r in chosen
-                             if r["flag"] in BEST_XHAT_SPOKES
-                             and r["flag"] not in user_spokes),
-                            key=lambda r: r["priority"])
-        keep = 0 if user_spokes & BEST_XHAT_SPOKES else 1
-        dropped = ootb_xhats[keep:]
-        if dropped:
-            for r in dropped:
-                chosen.remove(r)
-            needed = ", ".join(sorted(facts.user_flags & NEEDS_INNER_BOUND))
-            d.notes.append(
-                "dropped " + ", ".join(r["flag"] for r in dropped)
-                + f": {needed} reads the incumbent from exactly one xhat spoke")
 
     chosen = sorted(chosen, key=lambda r: r["priority"])
     for r in chosen:

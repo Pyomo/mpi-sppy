@@ -1068,12 +1068,12 @@ class TestRosterFitsTheRanks(unittest.TestCase):
         self.policy = ootb.load_policy()
 
     @staticmethod
-    def _built(flags, num_ranks, return_cfg=False):
+    def _built(flags, num_ranks, return_cfg=False, policy=None):
         module = _farmer_module()
         facts = ootb.Facts("farmer", num_ranks, {"gurobi"}, 60, effort="base",
                            vars_int=0, vars_cont=5, nonants_int=0,
                            model_degree="linear", user_flags=set(flags))
-        d = ootb.recommend(facts, ootb.load_policy())
+        d = ootb.recommend(facts, policy or ootb.load_policy())
         cfg = config.Config()
         parsing.add_driver_args(cfg, module)
         cfg.num_scens = 60
@@ -1121,6 +1121,41 @@ class TestRosterFitsTheRanks(unittest.TestCase):
                              if cfg.get(f[2:].replace("-", "_"), ifmissing=False)]
                     self.assertEqual(len(xhats), 1, xhats)
                     cfg.checker()
+
+    def test_eval_at_xhat_without_grad_rho_needs_no_xhat_spoke(self):
+        """--sensi-rho supersedes OOTB's --grad-rho, so --eval-at-xhat reads
+        nothing; it must not force an xhat spoke, or the EF on 2 ranks."""
+        d, _ = self._built({"--lagrangian", "--sensi-rho", "--eval-at-xhat"}, 2)
+        self.assertFalse(d.run_ef)
+        self.assertFalse({a.flag for a in d.args} & ootb.BEST_XHAT_SPOKES)
+
+    def test_policy_eval_at_xhat_gets_exactly_one_best_xhat_spoke(self):
+        """A custom policy can turn on --eval-at-xhat itself; its roster must
+        then carry one xhat spoke, not the default ladder's two."""
+        policy = copy.deepcopy(ootb.load_policy())
+        policy.setdefault("additional_options", {}).setdefault(
+            "options", []).append({"flag": "--eval-at-xhat"})
+        for n in (6, 12):
+            d, _, cfg = self._built({"--lagrangian"}, n, return_cfg=True,
+                                    policy=policy)
+            with self.subTest(ranks=n):
+                self.assertFalse(d.run_ef)
+                self.assertTrue(cfg.eval_at_xhat)
+                xhats = [f for f in ootb.BEST_XHAT_SPOKES
+                         if cfg.get(f[2:].replace("-", "_"), ifmissing=False)]
+                self.assertEqual(len(xhats), 1, xhats)
+                cfg.checker(ootb_applied=True)
+
+    def test_user_xhatlshaped_with_eval_at_xhat_warns_on_an_uneven_split(self):
+        """--xhatlshaped has no rank-ratio option, so when it is the one xhat
+        spoke every cylinder has ratio 1.0 and the run needs a rank count that
+        is a multiple of the cylinders. OOTB cannot fix that; it must say so."""
+        d, cylinders = self._built(
+            {"--xhatlshaped", "--grad-rho", "--eval-at-xhat"}, 4)
+        self.assertFalse(d.run_ef)
+        self.assertEqual(cylinders, 3)
+        self.assertTrue(any("not a multiple of 3" in n for n in d.notes),
+                        d.notes)
 
     def test_user_xhat_spoke_is_the_one_kept(self):
         """With --eval-at-xhat and the user's own xhat spoke, OOTB adds none
