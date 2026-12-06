@@ -237,10 +237,13 @@ class TestFileXhatHappyPath(unittest.TestCase):
             os.remove(path)
 
     def test_caches_file_values_not_restored_ones(self):
-        """Issue #884: update_if_improving caches whatever is on the
-        nonants when it runs. The restore puts back the xhat_prep cache,
-        taken before any solve (None -> NaN), so the update has to see the
-        file's values, not the restored ones."""
+        """Issue #884: the solution caches are filled from whatever is on
+        the nonants when update_if_improving runs. The restore puts back
+        the xhat_prep cache, taken before any solve (None -> NaN), so the
+        update has to see the file's values, not the restored ones. Runs
+        the real Spoke.update_if_improving and
+        SPBase.update_best_solution_if_improving; only the sends to the
+        hub are stubbed."""
         path = _write_npy([1.0, 0.0, 1.0])
         try:
             sp = _make_sp(options={"xhat_from_file": path})
@@ -259,21 +262,34 @@ class TestFileXhatHappyPath(unittest.TestCase):
                         v.unfix()
                         v.set_value(None)
 
-            seen = []
-
-            def _update(eobj):
-                seen.append([[v.value for v in
-                              s._mpisppy_data.nonant_indices.values()]
-                             for s in sp.local_scenarios.values()])
-                return True
-
             helper.opt.evaluate = _evaluate
             helper.opt._restore_nonants = _restore
-            helper.update_if_improving = _update
+            helper.opt.update_best_solution_if_improving = \
+                sp.update_best_solution_if_improving
+            del helper.update_if_improving  # use the real Spoke method
+            helper.is_minimizing = True
+            helper.best_inner_bound = math.inf
+            sent = []
+            helper.send_latest_xhat = lambda: sent.append("latest")
+            helper.send_best_xhat = lambda: sent.append("best")
+            helper.send_bound = lambda value: sent.append(value)
+            helper._maybe_write_incumbent_on_improvement = lambda: None
+
             helper._try_file_xhat()
-            self.assertEqual(seen, [[[1, 0, 1], [1, 0, 1]]])
-            # and the main loop still starts from the restored state
+
+            self.assertEqual(helper.best_inner_bound, 42.0)
+            self.assertEqual(sp.best_solution_obj_val, 42.0)
+            self.assertEqual(sent, ["latest", 42.0, "best"])
             for s in sp.local_scenarios.values():
+                np.testing.assert_array_equal(
+                    s._mpisppy_data.latest_nonant_solution_cache,
+                    [1.0, 0.0, 1.0])
+                cache = s._mpisppy_data.best_solution_cache
+                self.assertEqual(
+                    [cache[v] for v in
+                     s._mpisppy_data.nonant_indices.values()],
+                    [1, 0, 1])
+                # and the main loop still starts from the restored state
                 for v in s._mpisppy_data.nonant_indices.values():
                     self.assertIsNone(v.value)
         finally:
