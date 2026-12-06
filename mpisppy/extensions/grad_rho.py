@@ -184,24 +184,49 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
 
         return
 
+    def _xhat_by_scenario(self):
+        """ Each local scenario's nonant values from the BEST_XHAT buffer.
+
+        The sending spoke lays the buffer out scenario by scenario, each
+        scenario's nonants followed by its objective value (see
+        InnerBoundSpoke.send_best_xhat), over the same local scenarios
+        this rank holds. Returns None for every scenario when there is no
+        buffer or no incumbent has arrived yet (the buffer is still NaN).
+        """
+        scens = list(self.opt.local_scenarios.values())
+        xhats = dict.fromkeys(scens)
+        if not self.eval_at_xhat or self.best_xhat_buf is None:
+            return xhats
+        values = self.best_xhat_buf.value_array()
+        if np.isnan(values).any():
+            return xhats
+        ci = 0
+        for s in scens:
+            n = len(s._mpisppy_data.nonant_indices)
+            xhats[s] = values[ci:ci + n]
+            ci += n + 1  # skip the scenario's objective value
+        return xhats
+
     def _eval_grad_exprs(self, s, xhat):
-        """ Evaluates the gradient expressions of the objectives for scenario s at xhat (if available) or the current values. """
+        """ Evaluates the gradient expressions of the objectives for scenario s
+        at xhat, this scenario's nonant values from _xhat_by_scenario, or at
+        the current values when xhat is None. The Var values are restored
+        before returning. """
 
         grads = {}
 
+        # The cached gradient expressions reference per-sub-scenario nonant
+        # Vars (singletons for unbundled scenarios). All Vars in a consensus
+        # group are equal at an NA-feasible xhat, so set every one of them
+        # to the bundle's xhat value at that position. Unbundled is the
+        # singleton case of the same loop.
+        saved_values = []
         if self.eval_at_xhat and xhat is not None:
-            if True not in np.isnan(xhat):
-                # The cached gradient expressions reference per-sub-scenario
-                # nonant Vars (singletons for unbundled scenarios). All Vars
-                # in a consensus group are equal at an NA-feasible xhat, so
-                # set every one of them to the bundle's xhat value at that
-                # position. Unbundled is the singleton case of the same loop.
-                per_scen_vars = self._per_scen_vars[s]
-                ci = 0
-                for ndn_i in s._mpisppy_data.nonant_indices:
-                    for v in per_scen_vars.get(ndn_i, ()):
-                        v.value = xhat[ci]
-                    ci += 1
+            per_scen_vars = self._per_scen_vars[s]
+            for ci, ndn_i in enumerate(s._mpisppy_data.nonant_indices):
+                for v in per_scen_vars.get(ndn_i, ()):
+                    saved_values.append((v, v.value))
+                    v.value = xhat[ci]
 
         # Current-values branch (the default path: cfg.eval_at_xhat is False,
         # or eval_at_xhat is True but no best xhat has been received yet).
@@ -241,6 +266,10 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
         finally:
             for flag, value in zip(flags, saved):
                 flag.value = value
+            # PH and the extensions after this one read the nonants as the
+            # last solve left them, so the xhat values must not stay.
+            for v, value in saved_values:
+                v.value = value
 
         return grads
 
@@ -266,9 +295,8 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
                 "GradRho with eval_at_xhat never registered a BEST_XHAT buffer; "
                 "it has to run in a hub or spoke (WheelSpinner) alongside "
                 "exactly one xhat spoke")
-        xhat = (self.best_xhat_buf.value_array()
-                if self.best_xhat_buf is not None else None)
-        costs = {s: self._eval_grad_exprs(s, xhat)
+        xhats = self._xhat_by_scenario()
+        costs = {s: self._eval_grad_exprs(s, xhats[s])
                      for s in opt.local_scenarios.values()}
 
         local_nodenames = []

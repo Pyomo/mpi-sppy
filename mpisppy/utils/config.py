@@ -82,6 +82,10 @@ class Config(pyofig.ConfigDict):
     # it for --eval-at-xhat, and out_of_the_box.BEST_XHAT_SPOKES has to agree;
     # the OOTB validator checks the two against each other.
     XHAT_SPOKES = ["xhatshuffle", "xhatxbar", "xhatlshaped"]
+    # The out-of-the-box options; checker() leaves the --eval-at-xhat rule to
+    # apply_decision while one is set. out_of_the_box.EFFORT_FLAGS has to
+    # agree; ootb_validate checks that.
+    OOTB_OPTIONS = ["out_of_the_box", "out_of_the_box_minus", "out_of_the_box_plus"]
 
     # remember that the parent uses slots
 
@@ -216,8 +220,7 @@ class Config(pyofig.ConfigDict):
         # and out-of-the-box may still add the spoke (apply_decision checks
         # again once it has).
         ootb_pending = not ootb_applied and any(
-            self.get(k) is not None
-            for k in ("out_of_the_box", "out_of_the_box_minus", "out_of_the_box_plus"))
+            self.get(k) is not None for k in Config.OOTB_OPTIONS)
         if self.get("grad_rho") and self.get("eval_at_xhat") \
                 and not self.get("EF") and not ootb_pending:
             xhat_spokes = [name for name in Config.XHAT_SPOKES if self.get(name)]

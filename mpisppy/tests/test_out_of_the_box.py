@@ -1068,10 +1068,10 @@ class TestRosterFitsTheRanks(unittest.TestCase):
         self.policy = ootb.load_policy()
 
     @staticmethod
-    def _built(flags, num_ranks, return_cfg=False, policy=None):
+    def _built(flags, num_ranks, return_cfg=False, policy=None, vars_cont=5):
         module = _farmer_module()
         facts = ootb.Facts("farmer", num_ranks, {"gurobi"}, 60, effort="base",
-                           vars_int=0, vars_cont=5, nonants_int=0,
+                           vars_int=0, vars_cont=vars_cont, nonants_int=0,
                            model_degree="linear", user_flags=set(flags))
         d = ootb.recommend(facts, policy or ootb.load_policy())
         cfg = config.Config()
@@ -1109,12 +1109,17 @@ class TestRosterFitsTheRanks(unittest.TestCase):
         (#973): the roster must carry one and only one, or not decompose.
         Trimming the xhat spoke under it killed the run, and a wide roster
         with --xhatshuffle and --xhatxbar fails Config.checker()."""
+        # With no spoke of the user's, a model of farmer's size goes to the
+        # EF; a large one makes OOTB build the whole roster itself.
+        cases = (({"--lagrangian", "--grad-rho", "--eval-at-xhat"}, 5),
+                 ({"--fwph", "--grad-rho", "--eval-at-xhat"}, 5),
+                 ({"--grad-rho", "--eval-at-xhat"}, 500_000))
         for n in (2, 3, 4, 6, 12):
-            for flags in ({"--lagrangian", "--grad-rho", "--eval-at-xhat"},
-                          {"--fwph", "--grad-rho", "--eval-at-xhat"},
-                          {"--grad-rho", "--eval-at-xhat"}):
-                d, _, cfg = self._built(flags, n, return_cfg=True)
+            for flags, vars_cont in cases:
+                d, _, cfg = self._built(flags, n, return_cfg=True,
+                                        vars_cont=vars_cont)
                 if d.run_ef:
+                    self.assertEqual(n, 2, sorted(flags))
                     continue
                 with self.subTest(ranks=n, flags=sorted(flags)):
                     xhats = [f for f in ootb.BEST_XHAT_SPOKES
@@ -1128,6 +1133,20 @@ class TestRosterFitsTheRanks(unittest.TestCase):
         d, _ = self._built({"--lagrangian", "--sensi-rho", "--eval-at-xhat"}, 2)
         self.assertFalse(d.run_ef)
         self.assertFalse({a.flag for a in d.args} & ootb.BEST_XHAT_SPOKES)
+
+    def test_policy_eval_at_xhat_skipped_with_two_user_xhat_spokes(self):
+        """A policy's --eval-at-xhat reads the incumbent from exactly one
+        spoke; with two set by the user OOTB must leave it off, not hand
+        the checker a run it refuses."""
+        policy = copy.deepcopy(ootb.load_policy())
+        policy.setdefault("additional_options", {}).setdefault(
+            "options", []).append({"flag": "--eval-at-xhat"})
+        flags = {"--xhatshuffle", "--xhatxbar", "--lagrangian"}
+        d, _, cfg = self._built(flags, 12, return_cfg=True, policy=policy)
+        self.assertFalse(d.run_ef)
+        self.assertFalse(cfg.eval_at_xhat)
+        self.assertTrue(any(n.startswith("--eval-at-xhat: skipped")
+                            for n in d.notes), d.notes)
 
     def test_policy_eval_at_xhat_gets_exactly_one_best_xhat_spoke(self):
         """A custom policy can turn on --eval-at-xhat itself; its roster must

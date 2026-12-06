@@ -712,18 +712,23 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     # if the user set ANY equivalent flag, not just the identical one -- mpi-sppy
     # allows only one rho setter, so stacking would be a hard error.
     # A user-requested xhat spoke publishes BEST_XHAT too, so OOTB need
-    # not drop its own incumbent-reading options in that case.
-    have_inner = bool(
+    # not drop its own incumbent-reading options in that case. GradRho reads
+    # the incumbent from exactly one spoke, so two (both set by the user)
+    # are as unusable as none.
+    n_inner = len(
         ((facts.user_flags & SPOKE_FLAGS) | {r["flag"] for r in chosen})
         & BEST_XHAT_SPOKES)
 
     def _skip_for_no_inner(flag):
-        """True if `flag` reads the incumbent but no spoke will publish one."""
-        if have_inner or flag not in NEEDS_INNER_BOUND:
+        """True if `flag` reads the incumbent but the roster does not have
+        exactly one spoke to publish it."""
+        if n_inner == 1 or flag not in NEEDS_INNER_BOUND:
             return False
+        why = ("no inner-bound spoke to publish one" if n_inner == 0 else
+               f"{n_inner} xhat spokes, and it reads from exactly one")
         d.notes.append(
             f"{flag}: skipped -- it reads the incumbent, and this roster has "
-            f"no inner-bound spoke to publish one")
+            f"{why}")
         return True
 
     for name, cat in policy.get("option_categories", {}).items():
