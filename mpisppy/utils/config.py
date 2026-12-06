@@ -78,6 +78,15 @@ class Config(pyofig.ConfigDict):
     HUBS = ["APH", "subgradient_hub", "fwph_hub", "aphfw_hub", "ph_primal_hub",
             "lshaped_hub", "cg_hub", "dualcg_hub", "fwph_objgap_hub"]
 
+    # The spokes that publish the incumbent (Field.BEST_XHAT). checker() uses
+    # it for --eval-at-xhat, and out_of_the_box.BEST_XHAT_SPOKES has to agree;
+    # the OOTB validator checks the two against each other.
+    XHAT_SPOKES = ["xhatshuffle", "xhatxbar", "xhatlshaped"]
+    # The out-of-the-box options; checker() leaves the --eval-at-xhat rule to
+    # apply_decision while one is set. out_of_the_box.EFFORT_FLAGS has to
+    # agree; ootb_validate checks that.
+    OOTB_OPTIONS = ["out_of_the_box", "out_of_the_box_minus", "out_of_the_box_plus"]
+
     # remember that the parent uses slots
 
     #===============
@@ -166,8 +175,13 @@ class Config(pyofig.ConfigDict):
             return ifmissing
 
     #===============
-    def checker(self):
+    def checker(self, ootb_applied=False):
         """Verify that options *selected* make sense with respect to each other
+
+        Args:
+            ootb_applied (bool): True when out-of-the-box auto-configuration
+                has already filled in its choices. Before that, rules that
+                OOTB can satisfy by adding a spoke are not enforced.
         """
         def _bad_options(msg):
             raise ValueError("Options do not make sense together:\n"
@@ -199,6 +213,23 @@ class Config(pyofig.ConfigDict):
                 or self.get("sep_rho")):
             if self.get("dynamic_rho_primal_crit") or self.get("dynamic_rho_dual_crit"):
                 _bad_options("dynamic rho only works with an automated rho setter")
+
+        # --eval-at-xhat makes GradRho read the incumbent from the one spoke
+        # that publishes it (Field.BEST_XHAT): the xhat spokes. Without
+        # --eval-at-xhat GradRho needs no xhat spoke. An EF run has no GradRho,
+        # and out-of-the-box may still add the spoke (apply_decision checks
+        # again once it has).
+        ootb_pending = not ootb_applied and any(
+            self.get(k) is not None for k in Config.OOTB_OPTIONS)
+        if self.get("grad_rho") and self.get("eval_at_xhat") \
+                and not self.get("EF") and not ootb_pending:
+            xhat_spokes = [name for name in Config.XHAT_SPOKES if self.get(name)]
+            if len(xhat_spokes) != 1:
+                choices = ", ".join("--" + n for n in Config.XHAT_SPOKES)
+                _bad_options("--grad-rho with --eval-at-xhat needs exactly one xhat spoke "
+                             f"(one of {choices}); "
+                             f"got {len(xhat_spokes)}"
+                             + (f": {', '.join('--' + n for n in xhat_spokes)}" if xhat_spokes else ""))
 
         if self.get("ph_primal_hub")\
            and not (self.get("ph_dual") or self.get("relaxed_ph")):

@@ -169,6 +169,20 @@ class TestValidatorCatchesBadPolicies(unittest.TestCase):
         real = {"--" + h.replace("_", "-") for h in _config.Config.HUBS}
         self.assertEqual(real, set(ootb.HUB_FLAGS))
 
+    def test_best_xhat_spokes_match_the_checker(self):
+        # Config.checker() and OOTB must agree on what satisfies
+        # --eval-at-xhat (#973).
+        from mpisppy.utils import config as _config
+        real = {"--" + s.replace("_", "-") for s in _config.Config.XHAT_SPOKES}
+        self.assertEqual(real, set(ootb.BEST_XHAT_SPOKES))
+
+    def test_effort_flags_match_the_checker(self):
+        # Config.checker() defers the --eval-at-xhat rule while one of
+        # these is set; OOTB has to know the same options.
+        from mpisppy.utils import config as _config
+        self.assertEqual(set(_config.Config.OOTB_OPTIONS),
+                         set(ootb.EFFORT_FLAGS))
+
     def test_infinite_budget_is_rejected(self):
         # json accepts the bare token Infinity, and inf > 0 is true, so this
         # used to validate clean -- while the EF gate tests `whole <= budget`,

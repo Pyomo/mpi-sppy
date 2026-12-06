@@ -65,14 +65,17 @@ class Extension:
 
     def register_send_fields(self):
         '''
-        Method called by the Hub SPCommunicator to get any fields that the extension
-        will make available to spokes.
+        Method called by the SPCommunicator (hub or spoke) that carries this
+        extension, to get any fields the extension will make available to
+        other cylinders.
         '''
         return
 
     def register_receive_fields(self):
         '''
-        Method called when the Hub SPCommunicator initializes its spoke indices
+        Method called by the SPCommunicator (hub or spoke) that carries this
+        extension, to register any fields the extension reads from other
+        cylinders.
 
         Returns
         -------

@@ -15,10 +15,9 @@ version matter a lot, so we often just do smoke tests.
 
 import unittest
 
-import numpy as np
-
 import mpisppy.tests.examples.farmer as farmer
 import mpisppy.utils.cfg_vanilla as vanilla
+from mpisppy.cylinders.spwindow import Field
 from mpisppy.extensions.grad_rho import GradRho
 from mpisppy.spin_the_wheel import WheelSpinner
 from mpisppy.tests.utils import get_solver
@@ -28,20 +27,6 @@ __version__ = 0.3
 
 solver_available,solver_name, persistent_available, persistent_solver_name= get_solver()
 
-
-class _NanXhatBuf:
-    """Stand-in for the BEST_XHAT receive buffer that ``post_iter0`` reads via
-    ``_eval_grad_exprs``. An all-NaN array keeps the gradient evaluation on the
-    current (iter0) Var values regardless of the ``eval_at_xhat`` setting, so
-    the test exercises ``post_iter0`` without needing a live xhat spoke."""
-
-    def __init__(self, ph):
-        n = max(len(s._mpisppy_data.nonant_indices)
-                for s in ph.local_scenarios.values())
-        self._arr = np.full(n, np.nan)
-
-    def value_array(self):
-        return self._arr
 
 def _create_cfg():
     cfg = config.Config()
@@ -117,14 +102,60 @@ class Test_gradient_farmer(unittest.TestCase):
                 s._mpisppy_model.xbars[ndn_i]._value = supplied[ndn_i]
         self.assertNotEqual(supplied, self._reference_xbar(ph))
 
+        # No BEST_XHAT buffer: without eval_at_xhat GradRho needs no xhat
+        # spoke (#973).
         grad = GradRho(ph)
-        grad.best_xhat_buf = _NanXhatBuf(ph)
         grad.post_iter0()
 
         for s in ph.local_scenarios.values():
             for ndn_i in s._mpisppy_data.nonant_indices:
                 self.assertEqual(s._mpisppy_model.xbars[ndn_i]._value,
                                  supplied[ndn_i])
+
+class Test_register_receive_fields(unittest.TestCase):
+    """Which runs GradRho asks a BEST_XHAT buffer for (#973). Only
+    eval_at_xhat reads the incumbent, so only it needs an xhat spoke, and
+    then exactly one."""
+
+    class _Spcomm:
+        def __init__(self, best_xhat_ranks):
+            self.fields_to_ranks = ({} if best_xhat_ranks is None
+                                    else {Field.BEST_XHAT: best_xhat_ranks})
+            self.registered = []
+
+        def register_recv_field(self, field, origin):
+            self.registered.append((field, origin))
+            return "buffer"
+
+    def _grad(self, eval_at_xhat, best_xhat_ranks):
+        grad = GradRho.__new__(GradRho)
+        grad.eval_at_xhat = eval_at_xhat
+        grad.best_xhat_buf = None
+        grad.opt = type("Opt", (), {})()
+        grad.opt.spcomm = self._Spcomm(best_xhat_ranks)
+        return grad
+
+    def test_without_eval_at_xhat_registers_nothing(self):
+        for ranks in (None, [], [1], [1, 2]):
+            with self.subTest(ranks=ranks):
+                grad = self._grad(False, ranks)
+                grad.register_receive_fields()
+                self.assertIsNone(grad.best_xhat_buf)
+                self.assertEqual(grad.opt.spcomm.registered, [])
+
+    def test_eval_at_xhat_with_one_provider_registers_it(self):
+        grad = self._grad(True, [2])
+        grad.register_receive_fields()
+        self.assertEqual(grad.opt.spcomm.registered, [(Field.BEST_XHAT, 2)])
+        self.assertEqual(grad.best_xhat_buf, "buffer")
+
+    def test_eval_at_xhat_without_one_provider_raises(self):
+        for ranks in (None, [], [1, 2]):
+            with self.subTest(ranks=ranks):
+                grad = self._grad(True, ranks)
+                with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                    grad.register_receive_fields()
+
 
 if __name__ == '__main__':
     unittest.main()
