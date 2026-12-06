@@ -441,6 +441,22 @@ def validate_static(policy: dict) -> list:
         f"missing: {sorted(real_hubs - set(ootb.HUB_FLAGS))}; "
         f"extra: {sorted(set(ootb.HUB_FLAGS) - real_hubs)}")
 
+    # BEST_XHAT_SPOKES must match the checker's own list, or OOTB and
+    # Config.checker() disagree on what satisfies --eval-at-xhat.
+    real_xhat = {"--" + s.replace("_", "-") for s in config.Config.XHAT_SPOKES}
+    add("BEST_XHAT_SPOKES matches the checker's xhat spokes",
+        real_xhat == set(ootb.BEST_XHAT_SPOKES),
+        f"missing: {sorted(real_xhat - set(ootb.BEST_XHAT_SPOKES))}; "
+        f"extra: {sorted(set(ootb.BEST_XHAT_SPOKES) - real_xhat)}")
+
+    # EFFORT_FLAGS must match the options the checker treats as OOTB, or
+    # the checker refuses an --eval-at-xhat run before OOTB adds its spoke.
+    real_ootb = set(config.Config.OOTB_OPTIONS)
+    add("EFFORT_FLAGS matches the checker's out-of-the-box options",
+        real_ootb == set(ootb.EFFORT_FLAGS),
+        f"missing: {sorted(real_ootb - set(ootb.EFFORT_FLAGS))}; "
+        f"extra: {sorted(set(ootb.EFFORT_FLAGS) - real_ootb)}")
+
     # DECOMPOSITION_FLAGS line up with the real vocabulary
     bad = sorted(f for f in ootb.DECOMPOSITION_FLAGS if f not in flags)
     add("out_of_the_box.DECOMPOSITION_FLAGS are all real CLI options", not bad,
