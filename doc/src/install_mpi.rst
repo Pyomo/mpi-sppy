@@ -12,81 +12,78 @@ Here are two methods that seem to work well for installation, at least when cons
 
    * ``conda install openmpi; conda install mpi4py``  (in that order)
   
-#. If you already have an existing version of MPI, it may be better compile mpi4py against it. This can be done by installing mpi4py through pip.
+#. If you already have an existing version of MPI, it may be better to compile mpi4py against it. This can be done by installing mpi4py through pip.
 
    * ``CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py``
 
-#. It is also possible to automate mpi4py installation through pip  as an optional dependency when installing mpi-sppy from pip or from source by adding the `[mpi]` extras flag.
+#. It is also possible to automate mpi4py installation through pip as an optional dependency when installing mpi-sppy from pip or from source by adding the `[mpi]` extras flag.
 
    * ``pip install -e .[mpi]`` (after cloning and moving to the repo root directory)
 
 Native MPI progress worker
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-On Linux and macOS, the native progress worker is built when ``mpi4py`` and a
-matching MPI compiler are available. A single-process compiler probe records
-the MPI library version, communicator size, and source and tag constants. If
-the probe fails, or on other platforms, the build does not include the worker.
-An explicitly selected but missing ``CC`` is an error. Once the probe succeeds,
-a failure compiling or linking the worker also fails the build. MPI builds
-without the worker remain supported, including on Windows; the MPI progress
-thread is unavailable in those installs.
+With some MPI runtimes (such as mvapich <= 2.3.7, openmpi 4.1), passive-target
+one-sided RMA can cause heap violations and/or hangs preventing solver progress.
+On some HPC systems, this was intermittent and no runtime option/configuration
+was found as a workaround. The MPI Progress Thread (aka native progress worker)
+is a dedicated thread managed by mpi-sppy to handle asynchronous RMA progress
+reliably across different MPI runtimes. The native progress worker adds negligible
+overhead but requires the worker to be compiled following the steps below.
 
-Make an sdist from the checkout, then install it in an MPI virtualenv::
+Installing the Native MPI progress worker
+-----------------------------------------
 
-   python -m pip install build
-   python -m build --sdist
+The native MPI progress worker is only built when a supported configuration is
+available: an existing MPI runtime, ``mpi4py``, linux or macOS, and a C/C++ compiler.
+**The MPI runtime and compiler used to build the progress worker must match the runtime
+used by mpi4py.** This is checked automatically when the extension is compiled, but
+it might not catch all cases.
+The native MPI progress worker is not currently supported on Windows.
+
+After installing MPI following one of the methods from above, mpi-sppy needs to
+be built from source to properly detect the MPI runtime for the worker. The ``[mpi]``
+extra alone does not enable the native progress worker as pip cannot resolve the
+MPI runtime in its build environment. Use one of the following methods to install
+mpi-sppy with the MPI progress worker:
+
+* Installing from a local source (editable install)::
+
    python -m pip install "setuptools>=68" wheel
-   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
-   CC=mpicc python -m pip install --no-build-isolation --no-cache-dir dist/mpi_sppy-*.tar.gz
+   CC=mpicc python -m pip install --force-reinstall --no-binary=mpi4py mpi4py
+   CC=mpicc python -m pip install --verbose --no-build-isolation ".[mpi]"
 
-To install a PyPI release with the worker, force pip to build from its source
-distribution rather than selecting the pure Python wheel::
+* Installing from a PyPI release::
 
    python -m pip install "setuptools>=68" wheel
-   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
-   CC=mpicc python -m pip install --no-build-isolation --no-binary=mpi-sppy "mpi-sppy[mpi]"
+   CC=mpicc python -m pip install --force-reinstall --no-binary=mpi4py mpi4py
+   CC=mpicc python -m pip install --verbose --no-build-isolation --no-binary=mpi-sppy "mpi-sppy[mpi]"
 
-If mpi-sppy is already installed in the virtualenv, add ``--force-reinstall``
-to the mpi-sppy install command.
+It is recommended to install mpi-sppy with the ``--verbose`` option to verify the
+MPI progress worker was compiled correctly during the build.
 
-Select the ``mpicc`` for the MPI implementation you intend to use, and use it
-for both the ``mpi4py`` and mpi-sppy builds.
-Install the sdist separately in each virtualenv when using multiple MPI
-implementations. Each pip build then has a fresh source directory and produces
-an extension linked to that virtualenv's MPI stack. An editable install also
-works from a shared checkout after ``mpi4py`` and the build tools are installed::
+Using the Native MPI progress worker
+------------------------------------
 
-   CC=mpicc python -m pip install --no-build-isolation -e .
+After it is installed, the native MPI progress worker can be enabled by setting
+``MPISPPY_MPI_PROGRESS_THREAD=1`` before running mpi-sppy. Without that environment
+variable set, the progress worker will not be used.
 
-Editable extensions are installed into each virtualenv rather than copied into
-the checkout, so virtualenvs using different MPI implementations do not share
-the compiled worker. Reinstall the editable package after changing its C code
-or the virtualenv's MPI installation.
+Note that when using the native MPI progress worker, mpi-sppy should be launched
+with an additional rank to cover the progress thread.
 
-The ``[mpi]`` extra alone does not enable the native build: pip builds
-mpi-sppy before installing runtime extras, and an isolated build cannot see
-``mpi4py`` from the target environment. The C source is included in the
-source distribution so it can be rebuilt in an MPI-enabled environment.
+**For MVAPICH >2.3.7:** for newer MVAPICH versions, mpi-sppy will check if
+``MVAPICH_ASYNC_PROGRESS=1`` is set. If so, mpi-sppy will favor the MPI runtime
+progress thread over its own progress thread, so ``MPISPPY_MPI_PROGRESS_THREAD=1``
+will be ignored.
 
-``MPISPPY_MPI_PROGRESS_THREAD=1`` requests ``MPI_THREAD_MULTIPLE`` and starts
-the native progress extension. When ``MVAPICH_ASYNC_PROGRESS=1`` is set on
-MVAPICH newer than 2.3.7, mpi-sppy uses the runtime's async progress instead.
-The extension is not required in that case, and a lower MPI thread level is
-accepted. Otherwise,
-the worker is loaded after comparing its build signature with values reported
-by mpi4py. A missing extension or a signature mismatch raises an error before
-the worker uses mpi4py's communicator. The signature check detects common
-mismatches but cannot prove that two separately loaded copies of an MPI library
-share runtime state. Set ``MPISPPY_MPI_PROGRESS_INTERVAL_US`` to a positive,
-finite number to change the maximum polling interval from its default of 500
-microseconds.
+By default, the native MPI progress worker polls at a default frequency of 500
+microseconds. This can be changed if needed by setting
+``MPISPPY_MPI_PROGRESS_INTERVAL_US`` to specify the desired polling frequency
+in microseconds.
 
-Before a wheel starts, mpi-sppy checks whether its ranks span multiple nodes.
-If they do, every rank must use ``MPISPPY_MPI_PROGRESS_THREAD=1`` or, on
-MVAPICH newer than 2.3.7, ``MVAPICH_ASYNC_PROGRESS=1``. Otherwise rank zero
-prints an explanation and the MPI job exits. Single-node wheels do not require
-either option.
+Verifying MPI install
+^^^^^^^^^^^^^^^^^^^^^
 
 To check the MPI runtime without importing mpi-sppy by default, give this
 command (once mpi-sppy is installed it works from any directory):
