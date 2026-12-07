@@ -7,17 +7,22 @@ The mechanisms for outputting and accessing solutions depends on how the solutio
 were obtained. We will describe some of the possibilities here. This section is
 primarily written for programmers.
 
+Distributed L-shaped supports both ``write_first_stage_solution`` and
+``write_tree_solution`` through ``WheelSpinner``. If you call
+``solve_lshaped`` directly, use the completed wheel in ``result.wheel``;
+see :ref:`distributed-lshaped-output` below for an example.
+
 EF (and Mid-level)
 ------------------
 
 If you are writing your own driver, and if you are not using a
 ``WheelSpinner`` object, but rather creating an ``EF`` object directly
-(or ``PH``, ``APH`` or ``L-shaped`` directly), you can use the
+(or ``PH``, ``APH`` or the legacy ``LShapedMethod`` directly), you can use the
 function ``mpisppy.spbase.SPBase.write_tree_solution`` to output the
 entire solution tree; the function takes a directory name (string) as
 positional argument (and optionally a customized writer function).
 You can output just the first stage solution using
-``mpisppy.spbase.SPBase.write_tree_solution``; the function takes a
+``mpisppy.spbase.SPBase.write_first_stage_solution``; the function takes a
 file name (string) as positional argument (and optionally a customized
 writer function).
 
@@ -41,7 +46,7 @@ You can use the function ``WheelSpinner.write_tree_solution``
 to output the entire solution tree; the function takes a directory
 name (string) as positional argument (and optionally a customized
 writer function).  You can output just the first stage solution using
-``WheelSpinner.write_tree_solution``; the function takes a
+``WheelSpinner.write_first_stage_solution``; the function takes a
 file name (string) as positional argument (and optionally a customized
 writer function).   See the `farmer_cylinders` example.
 
@@ -51,8 +56,35 @@ xhat for Confidence Intervals
 To get a first-stage (ROOT node) `xhat` for confidence intervalues,
 the function ``sputils.first_stage_nonant_npy_serializer`` can be
 passed as the ``first_stage_solution_writer`` keyword argument to the
-``WheelSpinner.write_tree_solution`` function.  See the
+``WheelSpinner.write_first_stage_solution`` function.  See the
 `farmer_cylinders` example.
+
+.. _distributed-lshaped-output:
+
+Distributed L-shaped
+---------------------
+
+``solve_lshaped`` returns the completed wheel in ``result.wheel``. After a solve
+has found a certified incumbent, write its first-stage and scenario solutions
+with the standard wheel methods:
+
+.. code-block:: python
+
+    result.wheel.write_first_stage_solution("first_stage.csv")
+    result.wheel.write_tree_solution("scenario_solutions")
+
+Call these methods collectively on all participating MPI ranks, including
+master ranks, rather than inside a rank-zero conditional. Applications that
+construct and run a ``WheelSpinner`` directly call the same methods on that
+wheel. ``write_tree_nonants`` is also supported.
+Custom writers receive restored certified incumbent models. The default
+scenario writer excludes internal recourse fixing and elastic components.
+
+Named dictionaries are optional: ``result.local_scenario_solutions`` constructs
+and caches a local dictionary on first access, without an MPI collective.
+``result.write_scenario_solutions(filename)`` collectively gathers those
+dictionaries into one JSON file. Prefer the distributed tree writer for large
+models. See :doc:`lshaped` for the Python API and embedded-scenario contract.
 
 Customized Writer Function
 --------------------------

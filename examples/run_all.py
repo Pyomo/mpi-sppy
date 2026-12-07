@@ -186,11 +186,12 @@ if run_first_part:
     do_one("farmer", "farmer_lshapedhub.py", 2,
            "--num-scens 3 --max-iterations=50 "
            f"--solver-name={solver_name} --rel-gap=0.0 "
-           "--xhatlshaped --max-solver-threads=1")
+           "--lshaped-stabilization-initial-reference xbar "
+           "--lshaped-stabilization-initial-reference-weight 0 --max-solver-threads=1")
     do_one("farmer", "../../mpisppy/generic_cylinders.py", 2,
            "--module-name farmer --num-scens 3 --max-iterations=50 "
            f"--solver-name={solver_name} --rel-gap=0.0 "
-           "--lshaped-hub --xhatlshaped "
+           "--lshaped-hub "
            "--lshaped-cut-generator standard_l1 "
            "--max-solver-threads=1")
     do_one("farmer/archive", "farmer_cylinders.py", 3,
@@ -220,7 +221,7 @@ if run_first_part:
     do_one("relief", "../../mpisppy/generic_cylinders.py", 2,
            "--module-name relief --max-iterations=50 "
            f"--solver-name={solver_name} --rel-gap=1E-4 "
-           "--lshaped-hub --xhatlshaped "
+           "--lshaped-hub "
            "--lshaped-cut-generator standard_l1 "
            "--max-solver-threads=1")
     do_one("farmer", "../../mpisppy/generic_cylinders.py", 4,
@@ -515,7 +516,8 @@ if not nouc:
                f"--solver-name={solver_name}")
         do_one("uc", "uc_lshaped.py", 2,
                "--max-iterations=5 "
-               "--default-rho=1 --num-scens=3 --xhatlshaped "
+               "--num-scens=3 --lshaped-stabilization-initial-reference xbar "
+               "--lshaped-stabilization-initial-reference-weight 0 "
                f"--solver-name={solver_name} --max-solver-threads=1")
         do_one("uc", "uc_cylinders.py", 3,
                "--run-aph --max-iterations=2 "

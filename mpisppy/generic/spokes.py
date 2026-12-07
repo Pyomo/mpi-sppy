@@ -14,6 +14,21 @@ import mpisppy.utils.cfg_vanilla as vanilla
 from mpisppy.generic import out_of_the_box as ootb
 
 
+def validate_lshaped_spokes(cfg):
+    """Reject incompatible CLI spokes before building models or extensions."""
+    if not cfg.get('lshaped_hub', False) or cfg.get('lshaped_legacy', False):
+        return
+    selected = sorted(flag for flag in ootb.SPOKE_FLAGS
+                      if cfg.get(flag[2:].replace('-', '_'), False))
+    if selected:
+        raise ValueError(
+            "The distributed --lshaped-hub cannot attach these spokes: "
+            + ', '.join(selected) + ". Remove those flags; its main-master spoke "
+            "is automatic. Use --lshaped-neighborhood-master for an optional "
+            "single-rank RENS/RINS incumbent search. To run the old L-shaped "
+            "wheel with its existing spokes, explicitly add --lshaped-legacy.")
+
+
 def build_spoke_list(cfg, beans, scenario_creator_kwargs,
                      rho_setter, all_nodenames,
                      variable_probability=None,
@@ -37,6 +52,7 @@ def build_spoke_list(cfg, beans, scenario_creator_kwargs,
     Returns:
         list: list of spoke dicts
     """
+    validate_lshaped_spokes(cfg)
     # FWPH spoke
     if cfg.fwph:
         fw_spoke = vanilla.fwph_spoke(*beans,

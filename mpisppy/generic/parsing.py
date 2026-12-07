@@ -103,6 +103,7 @@ def add_decomp_args(cfg):
     """
     # There are some arguments here that will not make sense for all models
     cfg.popular_args()
+    cfg.presolve_args()
     cfg.two_sided_args()
     cfg.lshaped_args()
     cfg.xhatlshaped_args()    

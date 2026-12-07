@@ -192,6 +192,9 @@ class SPOpt(SPBase):
             scenario_creator_kwargs=None,
             variable_probability=None,
             E1_tolerance=1e-5,
+            *,
+            local_scenarios=None,
+            defer_presolve=False,
     ):
         super().__init__(
             options,
@@ -202,9 +205,13 @@ class SPOpt(SPBase):
             mpicomm=mpicomm,
             scenario_creator_kwargs=scenario_creator_kwargs,
             variable_probability=variable_probability,
+            local_scenarios=local_scenarios,
         )
         self._save_active_objectives()
-        if options.get("presolve", False):
+        # Algorithms with a separate preparation communicator can defer the
+        # shared presolve pass until all scenario owners participate. Preserve
+        # options['presolve'] for extension configuration in that case.
+        if options.get("presolve", False) and not defer_presolve:
             # NOTE: This creates another representation
             #       of each scenario subproblem in C++
             #       to presolve the model on. For large
@@ -564,6 +571,7 @@ class SPOpt(SPBase):
                   warmstart=sputils.WarmstartStatus.FALSE,
                   *,
                   outer_bound_only=False,
+                  return_outcome=False,
                   ):
         """ Solve one subproblem.
 
@@ -600,6 +608,11 @@ class SPOpt(SPBase):
                 value: a stale bound cannot be mixed with fresh ones in the
                 expectation that Ebound forms.
                 Keyword-only. Default False.
+            return_outcome (boolean, optional):
+                Return the final SubproblemSolveOutcome instead of elapsed
+                time. Pyomo solves only. This lets certificate-producing
+                algorithms inspect the final extension-managed solve without
+                retaining large SolverResults on every scenario. Default False.
 
         Note:
             The subproblem's outer_bound is cleared before the solve is
@@ -609,8 +622,8 @@ class SPOpt(SPBase):
             to the same contract: record a bound when the solve produces one.
 
         Returns:
-            float:
-                Pyomo solve time in seconds.
+            float or SubproblemSolveOutcome:
+                Pyomo solve time in seconds, or the requested final outcome.
         """
 
 
@@ -626,6 +639,8 @@ class SPOpt(SPBase):
                 f"solve_one for scenario {s.name} got outer_bound_only=True "
                 "with need_solution=True; if you only need the outer bound, "
                 "you don't need the solution, so pass need_solution=False")
+        if return_outcome and getattr(self, 'Ag', None) is not None:
+            raise ValueError('return_outcome requires the Pyomo solve path')
         # if using a persistent solver plugin,
         # re-compile the objective due to changed weights and x-bars
         # high variance in set objective time (Feb 2023)?
@@ -783,6 +798,8 @@ class SPOpt(SPBase):
         if self.extensions is not None:
             self.extobject.post_solve(s, results)
 
+        if return_outcome:
+            return execution.outcome
         return pyomo_solve_time + set_objective_time  # set_objective_time added Feb 2023
 
 

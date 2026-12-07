@@ -385,7 +385,7 @@ multiplier 4):
 | `body == rhs` | `h = body − rhs` | −4.0 | `μ = −d` |
 
 The equality row agrees with the existing repo constant
-`solver_dual_sign_convention['ipopt'] = -1` in `mpisppy/utils/lshaped_cuts.py`.
+`solver_dual_sign_convention['ipopt'] = -1` in `mpisppy/utils/lshaped/cuts.py`.
 
 Ranged constraints (`lower ≤ body ≤ upper`, both finite) carry one dual for two rows;
 they are split into both inequalities and the two rules above are applied, which lands

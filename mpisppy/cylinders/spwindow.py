@@ -38,6 +38,25 @@ class Field(enum.IntEnum):
     RECENT_XHATS=601 # buffer having some recent xhats and their total cost per scenario
     XFEAS=602 # buffer having a feasible x and its total cost per scenario
     XHAT_FEASIBILITY_CUT=700  # feasibility cuts emitted by xhat spokes
+    # L-shaped protocol fields have explicitly registered, bounded lengths.
+    LSHAPED_CANDIDATE=800
+    LSHAPED_EVALUATION=801
+    LSHAPED_ACK=803
+    LSHAPED_EVALUATION_ACK=804  # one sequence/chunk pair per evaluator rank
+    LSHAPED_CONTROL=805  # acknowledged solve outcomes/coordinator decisions
+    LSHAPED_REFERENCE=806
+    LSHAPED_HEURISTIC_CANDIDATE=810
+    LSHAPED_HEURISTIC_EVALUATION=811
+    LSHAPED_HEURISTIC_ACK=813
+    LSHAPED_HEURISTIC_EVALUATION_ACK=814
+    LSHAPED_HEURISTIC_CONTROL=815
+    LSHAPED_HEURISTIC_REFERENCE=816
+    LSHAPED_EXTRA_HEURISTIC_CANDIDATE=820
+    LSHAPED_EXTRA_HEURISTIC_EVALUATION=821
+    LSHAPED_EXTRA_HEURISTIC_ACK=823
+    LSHAPED_EXTRA_HEURISTIC_EVALUATION_ACK=824
+    LSHAPED_EXTRA_HEURISTIC_CONTROL=825
+    LSHAPED_EXTRA_HEURISTIC_REFERENCE=826
     WHOLE=1_000_000
 
 

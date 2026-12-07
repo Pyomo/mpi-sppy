@@ -30,7 +30,8 @@ Slurm-aware shutdown
 allocation for completing an in-progress iteration and shutting down cleanly.
 It reads Slurm's absolute job end time from ``SLURM_JOB_END_TIME`` and stops the
 hub at the first ordinary time-limit check when ``S`` or fewer seconds remain.
-The option is inactive by default and is applied only to the hub.
+The option is inactive by default. PH applies it to the hub; the distributed L-shaped
+driver shares the resulting deadline with its main and heuristic masters.
 It can be used without ``--time-limit``; the Slurm allocation supplies the
 overall deadline in that case.
 
@@ -42,6 +43,12 @@ which is too small will beat Slurm's termination. If both options are given,
 the earlier of the mpi-sppy time limit and the Slurm-derived deadline ends the
 run. Setting ``--slurm-buffer-seconds`` when ``SLURM_JOB_END_TIME`` is absent is
 an error; when the option is omitted, mpi-sppy does not inspect Slurm at all.
+
+For the distributed L-shaped driver, the effective deadline includes scenario
+construction and startup as well as the main solve loop. It uses the existing
+``time_limit`` shutdown path and does not impose native solver time limits.
+The direct Python API accepts ``options['slurm_buffer_seconds']``; generic
+cylinders forwards the command-line option automatically.
 
 An additional gap-based termination option is supported by
 ``Config`` and ``cfg_vanilla.py``: ``max_stalled_iters``
@@ -84,7 +91,10 @@ lshaped
 -------
 
 The L-shaped algorithm decomposes by stage and the current implementation is
-for two-stage problems only.
+for linear two-stage problems with continuous recourse and continuous or
+integer first-stage variables. The distributed cut hub automatically adds its
+required master spoke; the additional neighborhood heuristic is opt-in.
+See :doc:`lshaped` for installation, defaults and application contracts.
 
 cross_scen_hub
 --------------

@@ -45,6 +45,11 @@ command-line flags:
 The rest of this help file describes extensions released with mpisppy along
 with some hints for including them in your own cylinders driver program.
 
+Extension compatibility depends on the selected algorithm. The distributed
+L-shaped driver supports SPOpt per-solve application extensions, including
+repeated constraint-generation solves, but rejects known PH-only controls.
+See :ref:`lshaped-extensions` for its lifecycle and feasibility requirements.
+
 .. _user_defined_extensions:
 
 User-defined extensions

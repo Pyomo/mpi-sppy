@@ -154,17 +154,17 @@ jobs:
         run: |
           coverage run $COV_ARGS -m pytest mpisppy/tests/test_maximization.py -v
 
-      - name: Test standard LP L1 L-shaped cuts
+      - name: Test L-shaped (serial)
         run: |
-          coverage run $COV_ARGS -m pytest mpisppy/tests/test_lshaped_standard_l1.py -v
-          
+          coverage run $COV_ARGS -m pytest mpisppy/tests/test_lshaped*.py -v
+
       - name: Test solver log dir
         run: |
           coverage run $COV_ARGS -m pytest mpisppy/tests/test_solver_log_dir.py -v
 
-      - name: Test L-shaped cuts from HiGHS
+      - name: Test cross-scenario cuts from HiGHS
         run: |
-          coverage run $COV_ARGS -m pytest mpisppy/tests/test_lshaped_cuts_highs.py -v
+          coverage run $COV_ARGS -m pytest mpisppy/tests/test_cross_scen_cuts_highs.py -v
 
       - name: Test CVaR
         run: |
@@ -1357,8 +1357,8 @@ jobs:
           conda-remove-defaults: "true"
       - name: Install dependencies
         run: |
-          conda install ${{ matrix.mpi }} "${{ matrix.mpi4py }}" "numpy" setuptools
-          pip install cplex "xpress<10"
+          conda install ${{ matrix.mpi }} "${{ matrix.mpi4py }}" "numpy" setuptools ipopt
+          pip install cplex "xpress<10" highspy
 
       - name: setup the program
         run: |
@@ -1408,6 +1408,29 @@ jobs:
           mpiexec -np 6 $OVERSUBSCRIBE coverage run $COV_ARGS -m mpi4py test_flexible_rank_xhat_multistage.py
           mpiexec -np 6 $OVERSUBSCRIBE coverage run $COV_ARGS -m mpi4py test_flexible_rank_extension_fields.py
 
+      - name: run L-shaped architecture and transport tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          # Three ranks: scenario owners plus the main master, or hub + main + heuristic.
+          # Some integration classes share files with serial unit tests.
+          mpiexec -np 3 $OVERSUBSCRIBE coverage run $COV_ARGS -m mpi4py -m pytest -q \
+            mpisppy/tests/test_lshaped*_mpi.py \
+            mpisppy/tests/test_lshaped_grouping.py \
+            mpisppy/tests/test_lshaped_integration.py \
+            mpisppy/tests/test_lshaped_interior.py \
+            mpisppy/tests/test_lshaped_neighborhood.py \
+            mpisppy/tests/test_lshaped_presolve.py \
+            mpisppy/tests/test_lshaped_runtime.py \
+            mpisppy/tests/test_lshaped_slurm.py \
+            mpisppy/tests/test_lshaped_solution.py
+          # Four ranks exercise the transport, multiple hub workers with a heuristic,
+          # and two independent neighborhood masters.
+          mpiexec -np 4 $OVERSUBSCRIBE coverage run $COV_ARGS -m mpi4py -m pytest -q \
+            mpisppy/tests/test_lshaped_transport_mpi.py \
+            mpisppy/tests/test_lshaped_neighborhood.py \
+            mpisppy/tests/test_lshaped_multiple_neighborhoods.py
+
       - name: run the rank-failure abort tests
         # These spawn their own two-rank mpiexec jobs, so they run under
         # pytest rather than under mpiexec.  Here rather than with the unit
@@ -1426,6 +1449,14 @@ jobs:
           MPISPPY_REQUIRE_MPIEXEC: "1"
         run: |
           coverage run $COV_ARGS -m pytest mpisppy/tests/test_mpi_abort.py -v
+
+      - name: run L-shaped MPI runner failure tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        env:
+          MPISPPY_REQUIRE_MPIEXEC: "1"
+        run: |
+          coverage run $COV_ARGS -m pytest mpisppy/tests/test_lshaped_abort.py -v
 
       - name: Upload coverage data
         if: always()
@@ -1629,6 +1660,7 @@ jobs:
             mpisppy/tests/test_buffer_inspect.py \
             mpisppy/tests/test_comm_lor_check.py \
             mpisppy/tests/test_rank_apportionment.py \
+            mpisppy/tests/test_lshaped_protocol.py \
             mpisppy/tests/test_overlap_map.py \
             mpisppy/tests/test_spwindow_partial_get.py \
             mpisppy/tests/test_flexible_rank_ratios.py \
@@ -1636,7 +1668,7 @@ jobs:
             mpisppy/tests/test_flexible_rank_cli.py \
             mpisppy/tests/test_flex_xhat_assembly.py \
             mpisppy/tests/test_ciutils.py \
-            mpisppy/tests/test_lshaped_cuts.py \
+            mpisppy/tests/test_cross_scen_cuts.py \
             mpisppy/tests/test_prox_approx.py \
             mpisppy/tests/test_sep_rho.py \
             mpisppy/tests/test_reduced_costs_fixer.py \

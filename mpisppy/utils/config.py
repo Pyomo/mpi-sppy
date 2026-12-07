@@ -55,6 +55,8 @@ import types
 
 import pyomo.common.config as pyofig
 
+from mpisppy.utils.lshaped.defaults import DEFAULTS as LSHAPED_DEFAULTS
+
 
 def _finite_nonnegative_float(value):
     """A float in [0, inf).  pyofig.NonNegativeFloat admits inf; this does not.
@@ -67,6 +69,97 @@ def _finite_nonnegative_float(value):
         raise ValueError(
             f"Expected a finite non-negative float, but received {value}")
     return value
+
+
+def _optional_nonnegative_int(value):
+    if value is None or (isinstance(value, str) and value.lower() == 'none'):
+        return None
+    return pyofig.NonNegativeInt(value)
+
+
+def _optional_nonnegative_float(value):
+    if value is None or (isinstance(value, str) and value.lower() == 'none'):
+        return None
+    return _finite_nonnegative_float(value)
+
+
+def _lp_recourse_tolerance(value):
+    if isinstance(value, str) and value.strip().lower() == 'auto':
+        return 'auto'
+    return _optional_nonnegative_float(value)
+
+
+# L-shaped Config declarations and cfg_vanilla forwarding share these tables.
+# Entries are (runtime name, help, Config domain, Config default). Conditional
+# defaults stay None here and are resolved by the existing runtime adapter.
+LSHAPED_OPTIONS = (
+    ("complete_recourse", "Assert complete recourse; error instead of generating feasibility cuts", bool, LSHAPED_DEFAULTS["complete_recourse"]),
+    ("master_owns_first_stage_constraints", "Assert all masters enforce every scenario first-stage constraint; omit unchanged original rows from recourse", bool, LSHAPED_DEFAULTS["master_owns_first_stage_constraints"]),
+    ("neighborhood_master", "Add a single-rank incumbent search master", bool, False),
+    ("neighborhood_master_count", "Number of single-rank incumbent search masters when enabled", pyofig.In([1, 2]), LSHAPED_DEFAULTS["neighborhood_master_count"]),
+    ("neighborhood_strategy", "Secondary search: rotation or LP-reference RENS/RINS", pyofig.In(["rotation", "rens", "rens_rins", "rens_then_rins"]), LSHAPED_DEFAULTS["neighborhood_strategy"]),
+    ("neighborhood_lp_refresh_interval", "Feedback rounds before refreshing a changed secondary LP", pyofig.PositiveInt, 5),
+    ("neighborhood_lp_restart", "Restart LP-mode RENS on each new reference (default) or only changed integer neighborhoods", pyofig.In(["new_reference", "changed_neighborhood"]), LSHAPED_DEFAULTS["neighborhood_lp_restart"]),
+    ("neighborhood_rens_widening", "Widen RENS using one alternative LP on the existing heuristic spoke", bool, LSHAPED_DEFAULTS["neighborhood_rens_widening"]),
+    ("neighborhood_rens_group_policy", "Alternative LP group selection: recourse feedback (default) or cyclic", pyofig.In(["feedback", "cyclic"]), LSHAPED_DEFAULTS["neighborhood_rens_group_policy"]),
+    ("neighborhood_rens_band_rel", "Relative original-objective allowance for the alternative LP", _finite_nonnegative_float, LSHAPED_DEFAULTS["neighborhood_rens_band_rel"]),
+    ("neighborhood_rens_band_abs", "Absolute original-objective allowance for the alternative LP", _finite_nonnegative_float, LSHAPED_DEFAULTS["neighborhood_rens_band_abs"]),
+    ("neighborhood_rens_tilt", "Additional positive eta weight for the selected group", _finite_nonnegative_float, LSHAPED_DEFAULTS["neighborhood_rens_tilt"]),
+    ("neighborhood_mipgap", "Initial relative gap ceiling for neighborhood solves; automatically tightened to half the certified overall absolute gap", _finite_nonnegative_float, .05),
+    ("neighborhood_time_limit", "Optional seconds per neighborhood solve; unset adds no limit", _finite_nonnegative_float, None),
+    ("neighborhood_free_fraction", "Fraction of integer nonants left free around an incumbent", float, .2),
+    ("neighborhood_max_evaluations", "Optional maximum search attempts per reference restart or incumbent update", pyofig.PositiveInt, None),
+    ("lp_max_iter", "Maximum root LP iterations; none means unlimited (default), zero skips", _optional_nonnegative_int, LSHAPED_DEFAULTS["lp_max_iter"]),
+    ("lp_time_limit", "Elapsed run seconds to switch to MIP, including startup; zero skips LP, in-flight work finishes", _finite_nonnegative_float, None),
+    ("lp_recourse_rel_tol", "Objective-scaled LP recourse tolerance: auto uses the overall relative gap (negative gap disables); none disables", _lp_recourse_tolerance, LSHAPED_DEFAULTS["lp_recourse_rel_tol"]),
+    ("lp_recourse_abs_tol", "Absolute LP recourse underestimation tolerance", _finite_nonnegative_float, 0.),
+    ("lp_recourse_window", "Consecutive feasible raw LP evaluations below the recourse tolerance", pyofig.PositiveInt, 3),
+    ("lp_stall_window", "Root LP solution-stability window; zero disables (default)", pyofig.NonNegativeInt, LSHAPED_DEFAULTS["lp_stall_window"]),
+    ("lp_stall_abs_tol", "Absolute root LP coordinate/eta movement tolerance", _finite_nonnegative_float, 1e-6),
+    ("lp_stall_rel_tol", "Relative root LP coordinate/eta movement tolerance", _finite_nonnegative_float, 1e-4),
+    ("stabilization_alpha", "Fraction toward the current master point", float, .2),
+    ("stabilization_reference", "Stabilization reference: best incumbent or average of distinct feasible policies", pyofig.In(["incumbent", "feasible_average"]), LSHAPED_DEFAULTS["stabilization_reference"]),
+    ("stabilization_initial_reference", "Startup reference: proximity (default), xbar, Ipopt feasibility, or explicit bound center", pyofig.In(["xbar", "ipopt", "center", "proximity"]), LSHAPED_DEFAULTS["stabilization_initial_reference"]),
+    ("stabilization_ipopt_mu_target", "Ipopt barrier target for proximity initialization (default 1e-6)", _finite_nonnegative_float, LSHAPED_DEFAULTS["stabilization_ipopt_mu_target"]),
+    ("stabilization_ipopt_start", "Ipopt initial policy: xbar with native bound push (default) or bound midpoints", pyofig.In(["midpoint", "xbar"]), LSHAPED_DEFAULTS["stabilization_ipopt_start"]),
+    ("stabilization_initial_reference_time_limit", "Seconds for the entire reference feasibility search; none (default) uses only the overall limit, zero skips", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_initial_reference_time_limit"]),
+    ("stabilization_center_strength", "Bound-centering strength relative to squared distance from xbar (default .01)", float, LSHAPED_DEFAULTS["stabilization_center_strength"]),
+    ("stabilization_initial_reference_weight", "Retained startup-reference fraction: one holds it fixed (default), zero uses ordinary averaging", float, LSHAPED_DEFAULTS["stabilization_initial_reference_weight"]),
+    ("stabilization_average_half_life", "Feasible-average weight half-life in main iterations (default 2); none keeps cumulative averaging", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_average_half_life"]),
+    ("stabilization_adaptive_alpha", "Adapt the trial weight across existing separation rounds (default on)", bool, LSHAPED_DEFAULTS["stabilization_adaptive_alpha"]),
+    ("evaluate_master_point", "Evaluate the actual master point after a distinct stabilized trial", bool, True),
+    ("max_cuts_per_scenario", "Maximum admitted optimality cuts per shared eta; default 2 with a neighborhood master, otherwise 1", pyofig.PositiveInt, None),
+    ("cut_age_limit", "Inactive master rounds before cut retirement; zero disables", pyofig.NonNegativeInt, 10),
+    ("cut_pool_age_limit", "Main rounds without selection before unused owner-pool cuts are evicted; zero disables", pyofig.NonNegativeInt, LSHAPED_DEFAULTS['cut_pool_age_limit']),
+    ("cut_pool_hash_digits", "Significant digits in regeneration-protection fingerprints (0 uses exact hashes; maximum 15)", pyofig.NonNegativeInt, LSHAPED_DEFAULTS['cut_pool_hash_digits']),
+    ("cut_aggregation", "Recourse cut aggregation mode (default groups with grouping options, otherwise multicut)", pyofig.In(["multicut", "single", "groups"]), None),
+    ("cut_group_count", "Number of balanced contiguous recourse groups in scenario order (enables grouped cuts)", pyofig.PositiveInt, None),
+    ("cut_grouping", "Group by contiguous scenario order or relaxed scenario solutions", pyofig.In(["contiguous", "solution"]), None),
+    ("cut_group_threshold", "Preferred maximum range-normalized RMS solution distance within each group (enables solution grouping)", _finite_nonnegative_float, None),
+    ("cut_group_max_count", "Hard maximum solution-group count, overriding the similarity threshold when needed", pyofig.PositiveInt, None),
+    ("aggregation_batch_size", "Maximum group coefficient vectors per MPI reduction batch", pyofig.PositiveInt, LSHAPED_DEFAULTS["aggregation_batch_size"]),
+    ("cut_tolerance", "Cut violation and inactivity tolerance", _finite_nonnegative_float, 1e-7),
+    ("feasibility_tolerance", "Row and variable-bound feasibility tolerance", _finite_nonnegative_float, 1e-6),
+    ("cut_anchor_rel_tol", "Relative tolerance for cut validity at the certified admission anchor", _finite_nonnegative_float, LSHAPED_DEFAULTS["cut_anchor_rel_tol"]),
+    ("cut_cleanup_abs_tol", "Largest nonzero coefficient eligible for bound-compensated cleanup; zero keeps tiny terms", _finite_nonnegative_float, LSHAPED_DEFAULTS["cut_cleanup_abs_tol"]),
+    ("cut_cleanup_max_loss", "Maximum total weakening per scenario cut, including compensation roundoff; zero disables cleanup", _finite_nonnegative_float, LSHAPED_DEFAULTS["cut_cleanup_max_loss"]),
+    ("integrality_tolerance", "Integer feasibility and RENS/RINS agreement tolerance", _finite_nonnegative_float, 1e-5),
+    ("master_mipgap_ratio", "Main MIP absolute tolerance as a fraction of the certified gap; zero disables", _finite_nonnegative_float, .5),
+    ("initial_solution_file", "Initial first-stage solution CSV or NPY file", str, None),
+    ("incumbent_mip_start", "Pass certified incumbents to both masters as MIP starts (opt-in)", bool, LSHAPED_DEFAULTS['incumbent_mip_start']),
+    ("incumbent_objective_cutoff", "Use certified incumbent objective cutoffs in the master", bool, True),
+)
+
+LSHAPED_PYTHON_OPTIONS = (
+    ("cut_groups", "Mapping of group names to scenario sequences for grouped cuts (Python API)", dict, None),
+    ("cut_group_scales", "Solution-grouping coordinate divisors in nonant order; None entries use bound widths (Python API)", list, None),
+)
+
+# Here None means an explicit setting, not "leave the runtime default alone".
+LSHAPED_FORWARD_NONE = frozenset((
+    'lp_max_iter', 'lp_recourse_rel_tol', 'stabilization_average_half_life',
+))
+
 
 # class to inherit from ConfigDict with a name field
 class Config(pyofig.ConfigDict):
@@ -655,21 +748,53 @@ class Config(pyofig.ConfigDict):
 
     def lshaped_args(self):
 
+        for role in ("lshaped_master", "lshaped_subproblem", "lshaped_neighborhood"):
+            self.add_solver_specs(role)
+            if role != "lshaped_neighborhood":
+                self.add_mipgap_specs(role)
+
         self.add_to_config(name="lshaped_hub",
-                           description="Use LShaped Hub (default False)",
+                           description="Use the distributed L-shaped cut hub and single-rank master",
                            domain=bool,
                            default=False)        
 
+        self.add_to_config("lshaped_legacy",
+                           description="Use the legacy L-shaped implementation with --lshaped-hub",
+                           domain=bool, default=False)
+
         self.add_to_config(name="lshaped_cut_generator",
                            description="cut generator for the L-shaped method: "
-                                       "'pyomo_feasibility' uses the Pyomo "
-                                       "Benders cut generator; 'standard_l1' "
-                                       "uses dual-based recourse cuts and an "
+                                       "'standard_l1' uses dual-based recourse cuts and an "
                                        "L1 feasibility implementation "
                                        "(default standard_l1)",
-                           domain=pyofig.In(["pyomo_feasibility",
-                                             "standard_l1"]),
+                           domain=pyofig.In(["standard_l1"]),
                            default="standard_l1")
+
+        # Leave conditional defaults unset: stabilization is enabled by the
+        # algorithm only for compatible multicut masters without embeddings.
+        self.add_to_config("lshaped_stabilization",
+                           description="Enable/disable incumbent-anchored separation; unset uses the algorithm default",
+                           domain=pyofig.Bool, default=None,
+                           argparse_args={"type": pyofig.Bool})
+        for name, description, domain, default in LSHAPED_OPTIONS:
+            key = "lshaped_" + name
+            if domain is bool and key not in self:
+                self.add_to_config(key, description, domain, default, argparse=False)
+                option = super().get(key)
+                flag = key.replace('_', '-')
+                option.declare_as_argument('--' + flag, action='store_true')
+                option.declare_as_argument('--no-' + flag, '--disable-' + flag,
+                                           action='store_false', help='Disable: ' + description)
+            else:
+                self.add_to_config(key, description, domain, default)
+        for name, description, domain, default in LSHAPED_PYTHON_OPTIONS:
+            self.add_to_config("lshaped_" + name, description, domain, default, argparse=False)
+        self.add_to_config("lshaped_cut_groups_file",
+                           description="JSON mapping of group names to scenario lists for grouped cuts",
+                           domain=str, default=None)
+        self.add_to_config("lshaped_cut_group_scales_file",
+                           description="JSON list of solution-grouping coordinate divisors; null entries use bound widths",
+                           domain=str, default=None)
 
 
     ##### common additions to the command line #####

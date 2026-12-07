@@ -59,6 +59,14 @@ class _SPPresolver(abc.ABC):
         else:
             raise RuntimeError("SPPresolve.opt should only be set once")
 
+    def _check_infeasibility(self, message):
+        """Report detected infeasibility as a shared presolve result."""
+        comm = self.opt.mpicomm
+        source = comm.allreduce(comm.Get_rank() if message is not None else comm.Get_size(),
+                                op=MPI.MIN)
+        if source < comm.Get_size():
+            raise InfeasibleConstraintException(comm.bcast(message, root=source))
+
 
 class _SPIntervalTightenerBase(_SPPresolver):
     """Interval Tightener Base Class (feasibility-based bounds tightening OR optimization-based bounds tightening)
@@ -71,10 +79,22 @@ class _SPIntervalTightenerBase(_SPPresolver):
         self._upper_bound_cache = {}
 
         self.printed_warning = False
+        self._node_nlens = {}
+        local_nlens = dict(getattr(spbase, '_presolve_nlens', {}))
+        for scenario in spbase.local_scenarios.values():
+            local_nlens.update(scenario._mpisppy_data.nlens)
+        self._variables = {
+            id(s): tuple(s.component_data_objects(pyo.Var, active=True))
+            for s in spbase.local_scenarios.values()}
+        # Empty workers still belong to the node communicator and must enter
+        # exactly the same bound reductions as workers owning scenarios.
+        for name in sorted(spbase.comms):
+            self._node_nlens[name] = spbase.comms[name].allreduce(
+                local_nlens.get(name, 0), op=MPI.MAX)
 
     @abc.abstractmethod
     def _tighten_intervals(self) -> bool:
-        """ return True if we should stop, otherwise return False """
+        """Tighten local models; the caller performs collective convergence."""
         raise NotImplementedError
 
     @property
@@ -96,10 +116,8 @@ class _SPIntervalTightenerBase(_SPPresolver):
             self._compare_nonant_bounds()
         )
 
-        while True:
+        def apply_bounds():
             if not same_nonant_bounds:
-                update = True
-
                 # update the bounds if changed
                 for k, s in self.opt.local_scenarios.items():
                     feas_tol = self.subproblem_tighteners[k].config.feasibility_tol
@@ -130,18 +148,23 @@ class _SPIntervalTightenerBase(_SPPresolver):
                                     print(
                                         f"Tightening bounds on nonant {var.name} in scenario {k} from {var.bounds} to {(lb, ub)} based on global bound information."
                                     )
-                            if np.isnan(lb):
+                            if np.isnan(lb) or lb <= -_INF:
                                 lb = None
-                            if np.isnan(ub):
+                            if np.isnan(ub) or ub >= _INF:
                                 ub = None
                             var.bounds = (lb, ub)
 
-            # Now do FBBT/OBBT 
-            stop = self._tighten_intervals()
-
-            if stop:
-                break
-
+        while True:
+            update = update or not same_nonant_bounds
+            infeasibility = None
+            try:
+                apply_bounds()
+                self._tighten_intervals()
+            except InfeasibleConstraintException as exc:
+                infeasibility = str(exc)
+            self._check_infeasibility(infeasibility)
+            # A single FBBT sweep can tighten a nonant. Always exchange its
+            # final bounds before deciding that distributed presolve is done.
             same_nonant_bounds, global_lower_bounds, global_upper_bounds = (
                 self._compare_nonant_bounds()
             )
@@ -153,100 +176,54 @@ class _SPIntervalTightenerBase(_SPPresolver):
 
             update = True
 
-        bounds_tightened = 0
-        if update:
-            bounds_tightened = self._print_bound_movement()
+        local_changed = any(
+            not np.array_equal(self._lower_bound_cache[k, node.name],
+                               np.fromiter(_lb_generator(node.nonant_vardata_list), dtype=float))
+            or not np.array_equal(self._upper_bound_cache[k, node.name],
+                                  np.fromiter(_ub_generator(node.nonant_vardata_list), dtype=float))
+            for k, scenario in self.opt.local_scenarios.items()
+            for node in scenario._mpisppy_node_list)
+        update = self.opt.allreduce_or(update or local_changed)
+        bounds_tightened = self._print_bound_movement() if update else 0
         global_toc(f"{self.__class__.__name__} tightend {bounds_tightened} nonanticipative variable bound(s).")
 
         return update
 
     def _compare_nonant_bounds(self):
-        # keyed by nodename
-        local_lower_bounds = {}
-        local_upper_bounds = {}
+        local_lower = {n: np.full(size, -_INF, dtype=float)
+                       for n, size in self._node_nlens.items()}
+        local_upper = {n: np.full(size, _INF, dtype=float)
+                       for n, size in self._node_nlens.items()}
+        scenario_bounds = []
 
-        global_lower_bounds = {}
-        global_upper_bounds = {}
-
-        same_nonant_bounds = True
-        for k, s in self.opt.local_scenarios.items():
-            for node in s._mpisppy_node_list:
+        for name, scenario in self.opt.local_scenarios.items():
+            for node in scenario._mpisppy_node_list:
                 ndn = node.name
-                nlen = s._mpisppy_data.nlens[ndn]
-
-                # gather lower bounds
-                scenario_node_lower_bounds = np.fromiter(
-                    _lb_generator(node.nonant_vardata_list),
-                    dtype=float,
-                    count=nlen,
-                )
-                if (k, ndn) not in self._lower_bound_cache:
-                    self._lower_bound_cache[k, ndn] = scenario_node_lower_bounds
-                if ndn in local_lower_bounds:
-                    np.maximum(
-                        local_lower_bounds[ndn],
-                        scenario_node_lower_bounds,
-                        out=local_lower_bounds[ndn],
-                    )
-                    if same_nonant_bounds:
-                        same_nonant_bounds = np.allclose(
-                            local_lower_bounds[ndn], scenario_node_lower_bounds
-                        )
-                else:
-                    local_lower_bounds[ndn] = scenario_node_lower_bounds
-                    global_lower_bounds[ndn] = np.zeros(nlen, dtype=float)
-
-                # gather upper bounds
-                scenario_node_upper_bounds = np.fromiter(
-                    _ub_generator(node.nonant_vardata_list),
-                    dtype=float,
-                    count=nlen,
-                )
-                if (k, ndn) not in self._upper_bound_cache:
-                    self._upper_bound_cache[k, ndn] = scenario_node_upper_bounds
-                if ndn in local_upper_bounds:
-                    np.minimum(
-                        local_upper_bounds[ndn],
-                        scenario_node_upper_bounds,
-                        out=local_upper_bounds[ndn],
-                    )
-                    if same_nonant_bounds:
-                        same_nonant_bounds = np.allclose(
-                            local_upper_bounds[ndn], scenario_node_upper_bounds
-                        )
-                else:
-                    local_upper_bounds[ndn] = scenario_node_upper_bounds
-                    global_upper_bounds[ndn] = np.zeros(nlen, dtype=float)
-
-        # reduce lower bounds
-        for ndn, local_bounds in local_lower_bounds.items():
-            self.opt.comms[ndn].Allreduce(
-                [local_bounds, MPI.DOUBLE],
-                [global_lower_bounds[ndn], MPI.DOUBLE],
-                op=MPI.MAX,
-            )
-            if same_nonant_bounds:
-                same_nonant_bounds = np.allclose(global_lower_bounds[ndn], local_bounds)
-
-        # reduce upper bounds
-        for ndn, local_bounds in local_upper_bounds.items():
-            self.opt.comms[ndn].Allreduce(
-                [local_bounds, MPI.DOUBLE],
-                [global_upper_bounds[ndn], MPI.DOUBLE],
-                op=MPI.MIN,
-            )
-            if same_nonant_bounds:
-                same_nonant_bounds = np.allclose(global_upper_bounds[ndn], local_bounds)
-
-        # Once we've done one pass of FBBT, we can quit here
-        # if the bounds are the same in every scenario
-        # Reduce here for safety in case of numerical gremlins
-        same_nonant_bounds = not self.opt.allreduce_or(not same_nonant_bounds)
-
-        return same_nonant_bounds, global_lower_bounds, global_upper_bounds
+                lower = np.fromiter(_lb_generator(node.nonant_vardata_list),
+                                    dtype=float, count=self._node_nlens[ndn])
+                upper = np.fromiter(_ub_generator(node.nonant_vardata_list),
+                                    dtype=float, count=self._node_nlens[ndn])
+                if (name, ndn) not in self._lower_bound_cache:
+                    self._lower_bound_cache[name, ndn] = lower.copy()
+                    self._upper_bound_cache[name, ndn] = upper.copy()
+                np.maximum(local_lower[ndn], lower, out=local_lower[ndn])
+                np.minimum(local_upper[ndn], upper, out=local_upper[ndn])
+                scenario_bounds.append((ndn, lower, upper))
+        global_lower, global_upper = {}, {}
+        for ndn, size in self._node_nlens.items():
+            global_lower[ndn] = np.empty(size, dtype=float)
+            global_upper[ndn] = np.empty(size, dtype=float)
+            self.opt.comms[ndn].Allreduce(local_lower[ndn], global_lower[ndn], op=MPI.MAX)
+            self.opt.comms[ndn].Allreduce(local_upper[ndn], global_upper[ndn], op=MPI.MIN)
+        # Compare every scenario, not only the local intersection: otherwise
+        # local iteration order can hide a scenario whose bounds are looser.
+        different = any(not np.allclose(lower, global_lower[ndn])
+                        or not np.allclose(upper, global_upper[ndn])
+                        for ndn, lower, upper in scenario_bounds)
+        return not self.opt.allreduce_or(different), global_lower, global_upper
 
     def _check_bounds(self, model):
-        for var in model.component_data_objects(pyo.Var, active=True):
+        for var in self._variables[id(model)]:
                 lb = var.lb
                 ub = var.ub
 
@@ -261,11 +238,11 @@ class _SPIntervalTightenerBase(_SPPresolver):
                         var.ub = ub
 
     def _print_bound_movement(self):
-        lower_bound_movement = {}
-        upper_bound_movement = {}
+        lower_bound_movement = {n: np.zeros(size) for n, size in self._node_nlens.items()}
+        upper_bound_movement = {n: np.zeros(size) for n, size in self._node_nlens.items()}
 
-        global_lower_bound_movement = {}
-        global_upper_bound_movement = {}
+        global_lower_bound_movement = {n: np.zeros(size) for n, size in self._node_nlens.items()}
+        global_upper_bound_movement = {n: np.zeros(size) for n, size in self._node_nlens.items()}
 
         for k, s in self.opt.local_scenarios.items():
             for node in s._mpisppy_node_list:
@@ -283,15 +260,11 @@ class _SPIntervalTightenerBase(_SPPresolver):
                 scenario_lower_bound_movement = (
                     current_lower_bounds - original_lower_bounds
                 )
-                if ndn in lower_bound_movement:
-                    np.maximum(
-                        lower_bound_movement[ndn],
-                        scenario_lower_bound_movement,
-                        out=lower_bound_movement[ndn],
-                    )
-                else:
-                    lower_bound_movement[ndn] = scenario_lower_bound_movement
-                    global_lower_bound_movement[ndn] = np.zeros(nlen, dtype=float)
+                np.maximum(
+                    lower_bound_movement[ndn],
+                    scenario_lower_bound_movement,
+                    out=lower_bound_movement[ndn],
+                )
 
                 original_upper_bounds = self._upper_bound_cache[k, ndn]
 
@@ -304,15 +277,11 @@ class _SPIntervalTightenerBase(_SPPresolver):
                 scenario_upper_bound_movement = (
                     original_upper_bounds - current_upper_bounds
                 )
-                if ndn in upper_bound_movement:
-                    np.maximum(
-                        upper_bound_movement[ndn],
-                        scenario_upper_bound_movement,
-                        out=upper_bound_movement[ndn],
-                    )
-                else:
-                    upper_bound_movement[ndn] = scenario_upper_bound_movement
-                    global_upper_bound_movement[ndn] = np.zeros(nlen, dtype=float)
+                np.maximum(
+                    upper_bound_movement[ndn],
+                    scenario_upper_bound_movement,
+                    out=upper_bound_movement[ndn],
+                )
 
         # reduce lower bounds
         for ndn, local_bounds in lower_bound_movement.items():
@@ -378,43 +347,26 @@ class SPFBBT(_SPIntervalTightenerBase):
         super().__init__(spbase, verbose)
 
         self._subproblem_tighteners = {}
-        for k, s in self.opt.local_scenarios.items():
-            try:
-                self._subproblem_tighteners[k] = it = IntervalTightener()
-            except DeferredImportError as e:
-                # User may not have extension built
-                raise ImportError(f"presolve needs the APPSI extensions for pyomo: {e}")
-
-            # ideally, we'd be able to share the `_cmodel`
-            # here between interfaces, etc.
-            try:
+        infeasibility = None
+        try:
+            for k, s in self.opt.local_scenarios.items():
+                try:
+                    self._subproblem_tighteners[k] = it = IntervalTightener()
+                except DeferredImportError as e:
+                    raise ImportError(f"presolve needs the APPSI extensions for pyomo: {e}")
                 it.set_instance(s)
-            except Exception as e:
-                # TODO: IntervalTightener won't handle
-                # every Pyomo model smoothly, see:
-                # https://github.com/Pyomo/pyomo/issues/3002
-                # https://github.com/Pyomo/pyomo/issues/3184
-                # https://github.com/Pyomo/pyomo/issues/1864#issuecomment-1989164335
-                raise Exception(
-                    f"Issue with IntervalTightener; cannot apply presolve to this problem. Error: {e}"
-                )
+        except InfeasibleConstraintException as exc:
+            infeasibility = str(exc)
+        self._check_infeasibility(infeasibility)
 
     @property
     def subproblem_tighteners(self):
         return self._subproblem_tighteners
 
     def _tighten_intervals(self):
-        big_iters = 0.0
         for k, it in self.subproblem_tighteners.items():
-            n_iters = it.perform_fbbt(self.opt.local_scenarios[k])
+            it.perform_fbbt(self.opt.local_scenarios[k])
             self._check_bounds(self.opt.local_scenarios[k])
-            # get the number of constraints after we do
-            # FBBT so we get any updates on the subproblem
-            big_iters = max(big_iters, n_iters / len(it._cmodel.constraints))
-        update_this_pass = big_iters > 1.0
-        update_this_pass = self.opt.allreduce_or(update_this_pass)
-
-        return not update_this_pass
 
 
 class SPOBBT(_SPIntervalTightenerBase):
@@ -429,8 +381,8 @@ class SPOBBT(_SPIntervalTightenerBase):
         if obbt_options is None:
             obbt_options = {}
 
-        # TODO: this will create the solver twice, once here and again
-        #       before the first solve ... need to resolve this issue
+        # Pyomo's OBBT helper owns a separate solver, independent of the
+        # algorithm's later persistent scenario solver instances.
         self.solver = obbt_options.get("solver_name", self.opt.options["solver_name"])
         self.solver_options = obbt_options.get("solver_options")
         if self.solver_options is None:
@@ -448,27 +400,18 @@ class SPOBBT(_SPIntervalTightenerBase):
             it.perform_fbbt(self.opt.local_scenarios[k])
             self._check_bounds(self.opt.local_scenarios[k])
 
-            if self.nonant_variables:
-                bounds = obbt_analysis(s, variables=s._mpisppy_data.nonant_indices.values(), solver=self.solver,
-                                            solver_options=self.solver_options, warmstart=False)
-
-                for var in s.component_data_objects(pyo.Var, active=True):
-                    if var in bounds.keys():
-                        lb, ub = bounds[var]
-                        var.bounds = (lb, ub)
-
-                it.perform_fbbt(self.opt.local_scenarios[k])
-                self._check_bounds(self.opt.local_scenarios[k])
-
-            else:
-                bounds = obbt_analysis(s, variables=None, solver=self.solver, solver_options=self.solver_options)
-
-                for var in s.component_data_objects(pyo.Var, active=True):
-                    if var.name in bounds.keys():
-                        lb, ub = bounds[var.name]
-                        var.bounds = (lb, ub)
-
-        return False
+            from mpisppy.utils.sputils import translate_solver_options
+            variables = s._mpisppy_data.nonant_indices.values() if self.nonant_variables else None
+            bounds = obbt_analysis(s, variables=variables, solver=self.solver,
+                                   solver_options=translate_solver_options(self.solver_options, self.solver),
+                                   warmstart=False)
+            # Pyomo returns a ComponentMap keyed by VarData in either mode.
+            # Iterating it also avoids rescanning every variable for nonant-only
+            # tightening. Disable helper solution-history caching in both modes.
+            for variable, (lower, upper) in bounds.items():
+                variable.bounds = (lower, upper)
+            it.perform_fbbt(s)
+            self._check_bounds(s)
 
 
 def _lb_generator(var_iterable):

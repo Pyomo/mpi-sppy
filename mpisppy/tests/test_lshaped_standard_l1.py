@@ -12,14 +12,16 @@ import pyomo.environ as pyo
 from pyomo.core.expr.visitor import identify_variables
 
 import mpisppy.utils.sputils as sputils
-from mpisppy.opt.lshaped import LShapedMethod
+from mpisppy import MPI
+from mpisppy.opt.lshaped_legacy import LShapedMethod
 from mpisppy.tests.examples import farmer
 from mpisppy.tests.utils import get_solver
-from mpisppy.utils.lshaped_cuts import (
+from mpisppy.utils.lshaped.cuts import (
     StandardL1CutGenerator,
     _StandardL1SubproblemData,
     solver_dual_sign_convention,
 )
+from mpisppy.utils.lshaped.data import EvaluationStatus
 
 solver_available, solver_name, _, _ = get_solver()
 standard_l1_solver_available = (
@@ -40,10 +42,10 @@ class TestStandardL1CutGenerator(unittest.TestCase):
         gen = StandardL1CutGenerator()
         gen._build_l1_model(m)
 
-        self.assertFalse(m.obj.active)
-        self.assertTrue(m._mpisppy_l1_obj.active)
-        # One equality becomes two relaxed rows. The objective is not converted
-        # into an additional eta/violation row in the standard_l1 path.
+        self.assertTrue(m.obj.active)
+        self.assertFalse(m._mpisppy_l1_obj.active)
+        # One equality keeps its row and gains two correction links. The
+        # objective is not converted into an additional eta/violation row.
         self.assertEqual(len(m._mpisppy_l1_cons), 2)
 
     def test_validate_accepts_quadratic_objective(self):
@@ -84,23 +86,7 @@ class TestStandardL1CutGenerator(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not support SOS"):
             gen._validate_continuous_subproblem(m)
 
-    def test_l1_clone_drops_stale_dual_suffix_values(self):
-        m = pyo.ConcreteModel()
-        m.y = pyo.Var()
-        m.obj = pyo.Objective(expr=m.y)
-        m.con = pyo.Constraint(expr=m.y >= 0)
-        m.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
-        m.dual[m.con] = 1.0
-
-        gen = StandardL1CutGenerator()
-        clone = gen._clone_subproblem_for_l1(m)
-
-        self.assertTrue(hasattr(m, "dual"))
-        self.assertTrue(hasattr(clone, "dual"))
-        self.assertEqual(len(m.dual), 0)
-        self.assertEqual(len(clone.dual), 0)
-
-    def test_l1_feasibility_problem_is_cached_without_fixing_rows(self):
+    def test_l1_feasibility_problem_keeps_hard_fixing_rows_outside_relaxation(self):
         root = pyo.ConcreteModel()
         root.x = pyo.Var(initialize=0.0)
 
@@ -109,8 +95,6 @@ class TestStandardL1CutGenerator(unittest.TestCase):
         subproblem.y = pyo.Var()
         subproblem.obj = pyo.Objective(expr=subproblem.y)
         subproblem.con = pyo.Constraint(expr=subproblem.y >= subproblem.x + 1.0)
-        subproblem._mpisppy_lshaped_fix_cons = pyo.ConstraintList()
-        subproblem._mpisppy_lshaped_fix_cons.add(subproblem.x == 0.0)
 
         gen = StandardL1CutGenerator()
         gen.root_vars = [root.x]
@@ -122,37 +106,40 @@ class TestStandardL1CutGenerator(unittest.TestCase):
                 solver_name="glpk",
                 solver_options={},
                 global_index=0,
+                scenario_name="s",
             )
         ]
 
-        l1_model, clone_cmap, solver = gen._get_l1_feasibility_problem(0, "glpk")
+        gen._initialize_fixing_constraints(subproblem, gen.subproblem_data[0].complicating_vars_map)
+        original_row = subproblem._mpisppy_lshaped_fix_cons[0]
+        l1_model, cmap, solver = gen._get_l1_feasibility_problem(0, "glpk")
         again_model, again_cmap, again_solver = gen._get_l1_feasibility_problem(0, "glpk")
 
+        self.assertIs(l1_model, subproblem)
+        self.assertIs(l1_model._mpisppy_lshaped_fix_cons[0], original_row)
         self.assertIs(l1_model, again_model)
-        self.assertIs(clone_cmap, again_cmap)
+        self.assertIs(cmap, again_cmap)
         self.assertIs(solver, again_solver)
-        self.assertFalse(hasattr(l1_model, "_mpisppy_lshaped_fix_cons"))
+        self.assertEqual(len(l1_model._mpisppy_lshaped_fix_cons), 1)
+        self.assertFalse(l1_model._mpisppy_lshaped_fix_rhs[0].fixed)
         self.assertEqual(len(l1_model._mpisppy_l1_cons), 1)
 
-    def test_l1_transform_relaxes_domain_implied_recourse_bounds(self):
+    def test_l1_transform_preserves_domain_implied_recourse_bounds(self):
         m = pyo.ConcreteModel()
         m.y = pyo.Var(domain=pyo.NonNegativeReals)
         m.u = pyo.Var(domain=pyo.UnitInterval)
         m.obj = pyo.Objective(expr=m.y + m.u)
-        m._mpisppy_lshaped_bound_cons = pyo.ConstraintList()
+        m.con = pyo.Constraint(expr=m.y + m.u >= 1)
 
         gen = StandardL1CutGenerator()
-        gen._convert_recourse_bounds_to_constraints(m, pyo.ComponentMap())
-
-        self.assertEqual(len(m._mpisppy_lshaped_bound_cons), 3)
-        self.assertEqual(m.y.bounds, (None, None))
-        self.assertEqual(m.u.bounds, (None, None))
-
         gen._build_l1_model(m)
-
-        self.assertEqual(len(m._mpisppy_l1_cons), 3)
-        for con in m._mpisppy_lshaped_bound_cons.values():
-            self.assertFalse(con.active)
+        self.assertEqual(m.y.bounds, (0, None))
+        self.assertEqual(m.u.bounds, (0, 1))
+        self.assertIs(m.y.domain, pyo.NonNegativeReals)
+        self.assertIs(m.u.domain, pyo.UnitInterval)
+        self.assertFalse(hasattr(m, '_mpisppy_lshaped_bound_cons'))
+        self.assertEqual(len(m._mpisppy_l1_cons), 1)
+        self.assertTrue(m.con.active)
 
     def test_unknown_lshaped_cut_generator_option_errors(self):
         names = farmer.scenario_names_creator(3)
@@ -181,13 +168,13 @@ class TestStandardL1CutGenerator(unittest.TestCase):
         subproblem.x = pyo.Var()
         subproblem.obj = pyo.Objective(expr=0.0)
 
-        class _Result:
-            class solver:
-                termination_condition = pyo.TerminationCondition.infeasibleOrUnbounded
+        from pyomo.opt import SolverResults
+        result = SolverResults()
+        result.solver.termination_condition = pyo.TerminationCondition.infeasibleOrUnbounded
 
         gen = StandardL1CutGenerator()
-        gen.root_vars = [root.x]
-        gen.tol = 1e-6
+        gen.set_input([root.x], comm=MPI.COMM_SELF)
+        gen.set_scenarios(('s',))
         gen.subproblem_data = [
             _StandardL1SubproblemData(
                 subproblem=subproblem,
@@ -196,18 +183,18 @@ class TestStandardL1CutGenerator(unittest.TestCase):
                 solver_name="cbc",
                 solver_options={},
                 global_index=0,
+                scenario_name="s",
             )
         ]
-        gen._solve_model = lambda *args: _Result()
+        gen._solve_model = lambda *args: result
         gen._solve_l1_feasibility = lambda *args: {
             "constant": 0.0,
             "coefficients": [0.0],
-            "needs_cut": False,
             "infeasible": True,
         }
 
         with self.assertRaisesRegex(RuntimeError, "may be unbounded"):
-            gen._solve_recourse_or_l1(0, root.eta)
+            gen.evaluate_scenario(0, 1, [root.x.value])
 
     @unittest.skipUnless(ipopt_available, "ipopt is not available")
     def test_quadratic_recourse_solve_with_ipopt(self):
@@ -222,8 +209,8 @@ class TestStandardL1CutGenerator(unittest.TestCase):
         subproblem.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
 
         gen = StandardL1CutGenerator()
-        gen.root_vars = [root.x]
-        gen.tol = 1e-6
+        gen.set_input([root.x], comm=MPI.COMM_SELF)
+        gen.set_scenarios(('s',))
         gen.subproblem_data = [
             _StandardL1SubproblemData(
                 subproblem=subproblem,
@@ -232,18 +219,40 @@ class TestStandardL1CutGenerator(unittest.TestCase):
                 solver_name="ipopt",
                 solver_options={},
                 global_index=0,
+                scenario_name="s",
             )
         ]
 
-        result = gen._solve_recourse_or_l1(0, root.eta)
+        result = gen.evaluate_scenario(0, 1, [root.x.value])
 
-        self.assertTrue(result["needs_cut"])
-        self.assertFalse(result["infeasible"])
-        self.assertAlmostEqual(result["constant"], 0.0, places=6)
-        self.assertEqual(len(result["coefficients"]), 1)
+        self.assertEqual(result.status, EvaluationStatus.OPTIMAL)
+        self.assertAlmostEqual(result.objective, 0.0, places=6)
+        self.assertIsNotNone(result.cut)
+        self.assertGreater(result.cut.violation({'ROOT:0': root.x.value},
+                                               {'s': root.eta.value}), gen.tol)
 
 
 class TestStandardL1LShapedSolve(unittest.TestCase):
+    @unittest.skipUnless(MPI.COMM_WORLD.size == 3, "requires three ranks")
+    @unittest.skipUnless(standard_l1_solver_available, "requires a supported LP solver")
+    def test_embedded_farmer_scenario_on_multiple_ranks(self):
+        # Issue #551: skip the embedded middle scenario without confusing
+        # local subproblem indices with global scenario indices.
+        names = farmer.scenario_names_creator(3)
+        options = {
+            "root_solver": solver_name,
+            "sp_solver": solver_name,
+            "sp_solver_options": {"threads": 1},
+            "root_solver_options": {"threads": 1},
+            "root_scenarios": [names[1]],
+            "max_iter": 50,
+            "verbose": False,
+        }
+        ls = LShapedMethod(options, names, farmer.scenario_creator,
+                          scenario_creator_kwargs={"num_scens": 3})
+        ls.lshaped_algorithm()
+        self.assertAlmostEqual(ls._LShaped_bound, -108390.0, delta=5.0)
+
     @unittest.skipUnless(
         standard_l1_solver_available,
         f"{solver_name} solver is not available or is not supported by standard_l1",

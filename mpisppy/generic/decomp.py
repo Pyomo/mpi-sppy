@@ -10,11 +10,11 @@
 
 import mpisppy.utils.sputils as sputils
 from mpisppy import global_toc
-from mpisppy.generic.extensions import configure_extensions
+from mpisppy.generic.extensions import configure_extensions, validate_lshaped_extensions
 from mpisppy.generic.hub import build_hub_dict
 from mpisppy.generic.parsing import name_lists
-from mpisppy.generic.spokes import build_spoke_list
-from mpisppy.spin_the_wheel import WheelSpinner
+from mpisppy.generic.spokes import build_spoke_list, validate_lshaped_spokes
+from mpisppy.spin_the_wheel import WheelSpinner, add_required_spokes
 
 
 def do_decomp(module, cfg, scenario_creator, scenario_creator_kwargs,
@@ -36,6 +36,8 @@ def do_decomp(module, cfg, scenario_creator, scenario_creator_kwargs,
         wheel (WheelSpinner): the container used for the spokes
             (so callers can query results)
     """
+    validate_lshaped_spokes(cfg)
+    validate_lshaped_extensions(cfg)
     if cfg.get("scenarios_per_bundle") is not None and cfg.scenarios_per_bundle == 1:
         raise RuntimeError("To get one scenarios-per-bundle=1, you need to write then read the 'bundles'")
 
@@ -70,6 +72,9 @@ def do_decomp(module, cfg, scenario_creator, scenario_creator_kwargs,
                                           variable_probability=variable_probability,
                                           average_scenario_creator=average_scenario_creator,
                                           feasible_xhat_creator=feasible_xhat_creator)
+
+    # Required algorithmic spokes must be visible to application callbacks.
+    add_required_spokes(hub_dict, list_of_spoke_dict)
 
     # if the user dares, let them mess with the hubdict prior to solve
     if hasattr(module, 'hub_and_spoke_dict_callback'):

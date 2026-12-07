@@ -258,6 +258,12 @@ class TestConfigLShapedArgs(unittest.TestCase):
         cfg.lshaped_args()
         self.assertEqual(cfg.lshaped_cut_generator, "standard_l1")
 
+    def test_removed_lshaped_generator_is_rejected(self):
+        cfg = Config()
+        cfg.lshaped_args()
+        with self.assertRaisesRegex(ValueError, "standard_l1"):
+            cfg.lshaped_cut_generator = "pyomo_feasibility"
+
     def test_lshaped_options_forwards_cut_generator(self):
         import mpisppy.utils.cfg_vanilla as vanilla
 

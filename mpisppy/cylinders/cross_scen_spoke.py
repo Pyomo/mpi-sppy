@@ -14,7 +14,7 @@ from pyomo.repn.standard_repn import generate_standard_repn
 from mpisppy import MPI
 from mpisppy.cylinders.spoke import Spoke
 from mpisppy.cylinders.spwindow import Field
-from mpisppy.utils.lshaped_cuts import LShapedCutGenerator  # pylint: disable=E0611
+from mpisppy.utils.cross_scen_cuts import CrossScenarioCutGenerator  # pylint: disable=E0611
 
 
 class CrossScenarioCutSpoke(Spoke):
@@ -98,7 +98,7 @@ class CrossScenarioCutSpoke(Spoke):
         self.root_nonants = nonants
         self.opt.root.eta = pyo.Var(self.opt.all_scenario_names)
 
-        self.opt.root.bender = LShapedCutGenerator()
+        self.opt.root.bender = CrossScenarioCutGenerator()
         self.opt.root.bender.set_input(root_vars=self.opt.root_vars,
                                             tol=1e-4, comm=self.cylinder_comm)
         self.opt.root.bender.set_ls(self.opt)
@@ -275,7 +275,7 @@ class CrossScenarioCutSpoke(Spoke):
         coef_dict = dict()
         feas_cuts = list()
         # package cuts, slightly silly in that we reconstruct the coefficients from the cuts
-        # TODO: modify the lshaped_cuts method to have a separate generate_coeffs function
+        # TODO: modify the cross_scen_cuts method to have a separate generate_coeffs function
         for cut in cuts:
             repn = generate_standard_repn(cut.body)
             if len(repn.nonlinear_vars) > 0:

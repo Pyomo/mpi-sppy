@@ -70,7 +70,8 @@ def do_one(dirname, progname, np, argstring):
 do_one("farmer", "farmer_lshapedhub.py", 2,
        "--num-scens=3 --max-iterations=50 "
        f"--solver-name={solver_name} --rel-gap=0.0 "
-       " --xhatlshaped --max-solver-threads=1")
+       "--lshaped-stabilization-initial-reference xbar "
+       "--lshaped-stabilization-initial-reference-weight 0 --max-solver-threads=1")
 do_one("hydro", "../../mpisppy/generic_cylinders.py", 3,
        "--module-name hydro --branching-factors \'3 3\' "
        "--max-iterations=10000 "

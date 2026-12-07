@@ -76,8 +76,8 @@ run_phase "test_lshaped_standard_l1 (serial)" \
     
 run_phase "test_solver_log_dir (serial)" \
     coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_solver_log_dir.py -v
-run_phase "test_lshaped_cuts_highs (serial)" \
-    coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_lshaped_cuts_highs.py -v
+run_phase "test_cross_scen_cuts_highs (serial)" \
+    coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_cross_scen_cuts_highs.py -v
 
 run_phase "test_cvar (serial)" \
     coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_cvar.py -v
@@ -275,7 +275,7 @@ run_phase "serial unit tests (serial)" \
         mpisppy/tests/test_buffer_inspect.py \
         mpisppy/tests/test_comm_lor_check.py \
         mpisppy/tests/test_ciutils.py \
-        mpisppy/tests/test_lshaped_cuts.py \
+        mpisppy/tests/test_cross_scen_cuts.py \
         mpisppy/tests/test_prox_approx.py \
         mpisppy/tests/test_sep_rho.py \
         mpisppy/tests/test_reduced_costs_fixer.py \

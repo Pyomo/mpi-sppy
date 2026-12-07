@@ -175,12 +175,12 @@ farmeref_ext = (f"--EF --num-scens 3 --EF-solver-name={solver_name} --min-wheat 
 #rebaseline_xhat("farmer", "farmer", 1, farmeref, "test_data/farmeref_baseline")
 do_one("farmer", "farmer_ef_ext", 1, farmeref_ext, xhat_baseline_dir = None)
 
-farmer_lsh = (f"--solver-name={solver_name} --lshaped-hub --xhatlshaped "
+farmer_lsh = (f"--solver-name={solver_name} --lshaped-hub "
               "--max-iterations 100 --rel-gap 1E-4 --num-scens 3")
 #rebaseline_xhat("farmer", "farmer", 1, farmeref, "test_data/farmeref_baseline")
 do_one("farmer", "farmer", 2, farmer_lsh, xhat_baseline_dir = None)
 
-relief_lsh = (f"--solver-name={solver_name} --lshaped-hub --xhatlshaped "
+relief_lsh = (f"--solver-name={solver_name} --lshaped-hub "
               "--max-iterations 100 --rel-gap 1E-4")
 do_one("relief", "relief", 2, relief_lsh, xhat_baseline_dir = None)
 

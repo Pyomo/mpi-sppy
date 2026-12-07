@@ -160,7 +160,7 @@ installs them into every scenario". The relevant pieces:
 - Declares `send_fields = (..., CROSS_SCENARIO_CUT)` and
   `receive_fields = (..., NONANT, CROSS_SCENARIO_COST)`.
 - Builds a pseudo-root `ConcreteModel` with first-stage variable copies,
-  attaches an `LShapedCutGenerator` (thin wrapper over
+  attaches a `CrossScenarioCutGenerator` (thin wrapper over
   `pyomo.contrib.benders.benders_cuts.BendersCutGeneratorData`), adds
   every scenario as a Benders subproblem, and reuses the Benders
   `generate_cut()` output.
@@ -200,12 +200,12 @@ cut behaves as an optimality cut; when `_z > 0` the recourse is
 infeasible and the same cut certifies and cuts off that infeasibility.
 The `RuntimeError` fires only on a genuine solver failure
 (unbounded/error), not on recourse infeasibility.
-`mpisppy/utils/lshaped_cuts.py` inherits this blended behavior — its
-`LShapedCutGenerator` is a thin subclass of pyomo's
+`mpisppy/utils/cross_scen_cuts.py` inherits this blended behavior — its
+`CrossScenarioCutGenerator` is a thin subclass of pyomo's
 `BendersCutGeneratorData`.
 
 Issue #601 is fundamentally about the **infeasibility** case — that's
-where we want the cut. Reusing `lshaped_cuts` therefore already gives
+where we want the cut. Reusing `cross_scen_cuts` therefore already gives
 us a valid cut for the infeasibility case, but with two caveats:
 
 - The blended cut is dual-based, so it is valid only for **continuous

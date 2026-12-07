@@ -14,9 +14,10 @@ section) for the algorithm and its rationale.
 """
 
 import math
+import numbers
 
 
-def apportion_ranks(ratios, n_proc):
+def apportion_ranks(ratios, n_proc, fixed_counts=None):
     """Apportion ``n_proc`` ranks across cylinders by target ratio.
 
     Uses the largest-remainder (Hare quota) method, then enforces a
@@ -28,6 +29,9 @@ def apportion_ranks(ratios, n_proc):
             cylinder, in declaration order (the hub is conventionally
             first with ratio 1.0).  Only relative magnitudes matter.
         n_proc: total number of MPI ranks to distribute (> 0).
+        fixed_counts: optional sequence of positive integer reservations or
+            None, one per cylinder. Reserved cylinders receive exactly that
+            count; remaining ranks are apportioned among the other cylinders.
 
     Returns:
         list[int]: rank count per cylinder, in the same order as
@@ -42,15 +46,34 @@ def apportion_ranks(ratios, n_proc):
     n_cyl = len(ratios)
     if n_cyl == 0:
         raise ValueError("apportion_ranks: need at least one cylinder")
-    if n_proc <= 0:
+    if isinstance(n_proc, bool) or not isinstance(n_proc, numbers.Integral) or n_proc <= 0:
         raise ValueError(f"apportion_ranks: n_proc must be positive (got {n_proc})")
-    if any(r <= 0 for r in ratios):
+    if any(not math.isfinite(r) or r <= 0 for r in ratios):
         raise ValueError(f"apportion_ranks: ratios must be positive (got {list(ratios)})")
     if n_cyl > n_proc:
         raise ValueError(
             f"apportion_ranks: {n_cyl} cylinders cannot each receive at least "
             f"one rank from only {n_proc} ranks"
         )
+
+    if fixed_counts is not None:
+        if len(fixed_counts) != n_cyl:
+            raise ValueError("fixed_counts must have one entry per cylinder")
+        if any(c is not None and (isinstance(c, bool)
+               or not isinstance(c, numbers.Integral) or c <= 0)
+               for c in fixed_counts):
+            raise ValueError("fixed_counts entries must be positive integers or None")
+        free = [i for i, c in enumerate(fixed_counts) if c is None]
+        remaining = n_proc - sum(c for c in fixed_counts if c is not None)
+        if remaining < len(free) or (not free and remaining != 0):
+            raise ValueError("fixed rank reservations do not fit the available ranks")
+        if free:
+            allocated = apportion_ranks([ratios[i] for i in free], remaining)
+            result = list(fixed_counts)
+            for i, count in zip(free, allocated):
+                result[i] = count
+            return result
+        return list(fixed_counts)
 
     total = math.fsum(ratios)
     real_share = [r / total * n_proc for r in ratios]
@@ -82,6 +105,20 @@ def apportion_ranks(ratios, n_proc):
         counts[zeros[0]] += 1
 
     return counts
+
+
+def cylinder_rank_counts(communicators, n_proc):
+    """Resolve the shared wheel/window rank-allocation contract.
+
+    ``rank_count`` is an exact reservation; ``rank_ratio`` applies only to
+    unreserved cylinders. Returning None preserves the historical equal-rank
+    layout when no reservation or non-unit ratio was requested.
+    """
+    ratios = [d.get("rank_ratio", 1.0) for d in communicators]
+    fixed = [d.get("rank_count") for d in communicators]
+    if all(c is None for c in fixed) and all(r == 1.0 for r in ratios):
+        return None
+    return apportion_ranks(ratios, n_proc, fixed)
 
 
 def cylinder_bases(rank_counts):

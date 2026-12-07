@@ -19,6 +19,7 @@ import mpisppy.MPI as MPI
 
 # Hub and spoke SPBase classes
 import mpisppy.utils.sputils as sputils
+from mpisppy.utils.lshaped.defaults import DEFAULTS as LSHAPED_DEFAULTS
 
 
 def _hasit(cfg, argname):
@@ -134,6 +135,75 @@ def _maybe_attach_feasible_xhat(spoke_dict, cfg, spoke_prefix,
         "scenario_creator_kwargs": scenario_creator_kwargs,
     }
 
+def shared_solver_options(cfg, is_hub=False):
+    """Build the common solver hierarchy without requiring PH configuration.
+
+    Keep this source of truth shared by ordinary cylinders and L-shaped's
+    two solver roles. Role-specific settings are applied by apply_solver_specs.
+    """
+    options = {
+        "solver_name": cfg.get("solver_name"),
+        "iter0_solver_options": {},
+        "iterk_solver_options": {},
+        "solver_options_layers": [],
+    }
+    # The options-file (--solver-options-file) sits at the bottom of
+    # axis 2: any CLI flags below override file entries at the same
+    # predicate. Load and apply it first so the rest of the axis-2
+    # chain can overlay on top.
+    if cfg.get("solver_options_file"):  # treats None and "" as unset
+        file_data = sputils.load_solver_options_file(cfg.solver_options_file)
+        options["iter0_solver_options"].update(file_data["default"])
+        options["iter0_solver_options"].update(file_data["iter0"])
+        options["iterk_solver_options"].update(file_data["default"])
+        options["iterk_solver_options"].update(file_data["iterk"])
+        options["solver_options_layers"].extend(
+            sputils.options_file_section_to_layers(file_data))
+        # Stash the per-spoke sub-block so apply_solver_specs can pull
+        # spoke-specific layers from the same file on a per-spoke
+        # call (without re-reading the file).
+        options["_solver_options_file_spokes"] = file_data["spokes"]
+    if _hasit(cfg, "solver_options"):
+        odict = sputils.option_string_to_dict(cfg.solver_options)
+        options["iter0_solver_options"].update(odict)
+        options["iterk_solver_options"].update(odict)
+        options["solver_options_layers"].append(
+            sputils.solver_options_layer("default", odict))
+    # note that specific options such as mipgap will override
+    if _hasit(cfg, "max_solver_threads"):
+        options["iter0_solver_options"]["threads"] = cfg.max_solver_threads
+        options["iterk_solver_options"]["threads"] = cfg.max_solver_threads
+        options["solver_options_layers"].append(
+            sputils.solver_options_layer(
+                "default", {"threads": cfg.max_solver_threads}))
+    if _hasit(cfg, "iter0_mipgap"):
+        options["iter0_solver_options"]["mipgap"] = cfg.iter0_mipgap
+        options["solver_options_layers"].append(
+            sputils.solver_options_layer(
+                "iter0", {"mipgap": cfg.iter0_mipgap}))
+    if _hasit(cfg, "iterk_mipgap"):
+        options["iterk_solver_options"]["mipgap"] = cfg.iterk_mipgap
+        options["solver_options_layers"].append(
+            sputils.solver_options_layer(
+                "iterk", {"mipgap": cfg.iterk_mipgap}))
+    if _hasit(cfg, "solver_log_dir"):
+        if is_hub or not cfg.get("hub_only_solver_logs", False):
+            options["solver_log_dir"] = cfg.solver_log_dir
+    return options
+
+
+def shared_presolve_options(cfg, solver_name=None):
+    """Map the standard optional OBBT settings for any distributed presolver."""
+    return {
+        'obbt': cfg.get('obbt', False),
+        'obbt_options': {
+            'nonant_variables_only': not cfg.get('full_obbt', False),
+            'solver_name': cfg.get('obbt_solver') or solver_name or cfg.get('solver_name'),
+            'solver_options': sputils.option_string_to_dict(cfg.get('obbt_solver_options')),
+        },
+    }
+
+
 def shared_options(cfg, is_hub=False):
     shoptions = {
         "solver_name": cfg.solver_name,
@@ -182,59 +252,11 @@ def shared_options(cfg, is_hub=False):
     }
     if is_hub and cfg.get("slurm_buffer_seconds", None) is not None:
         shoptions["slurm_buffer_seconds"] = cfg.slurm_buffer_seconds
-    # The options-file (--solver-options-file) sits at the bottom of
-    # axis 2: any CLI flags below override file entries at the same
-    # predicate. Load and apply it first so the rest of the axis-2
-    # chain can overlay on top.
-    if cfg.get("solver_options_file"):  # treats None and "" as unset
-        file_data = sputils.load_solver_options_file(cfg.solver_options_file)
-        shoptions["iter0_solver_options"].update(file_data["default"])
-        shoptions["iter0_solver_options"].update(file_data["iter0"])
-        shoptions["iterk_solver_options"].update(file_data["default"])
-        shoptions["iterk_solver_options"].update(file_data["iterk"])
-        shoptions["solver_options_layers"].extend(
-            sputils.options_file_section_to_layers(file_data))
-        # Stash the per-spoke sub-block so apply_solver_specs can pull
-        # spoke-specific layers from the same file on a per-spoke
-        # call (without re-reading the file).
-        shoptions["_solver_options_file_spokes"] = file_data["spokes"]
-    if _hasit(cfg, "solver_options"):
-        odict = sputils.option_string_to_dict(cfg.solver_options)
-        shoptions["iter0_solver_options"].update(odict)
-        shoptions["iterk_solver_options"].update(odict)
-        shoptions["solver_options_layers"].append(
-            sputils.solver_options_layer("default", odict))
-    # note that specific options such as mipgap will override
-    if _hasit(cfg, "max_solver_threads"):
-        shoptions["iter0_solver_options"]["threads"] = cfg.max_solver_threads
-        shoptions["iterk_solver_options"]["threads"] = cfg.max_solver_threads
-        shoptions["solver_options_layers"].append(
-            sputils.solver_options_layer(
-                "default", {"threads": cfg.max_solver_threads}))
-    if _hasit(cfg, "iter0_mipgap"):
-        shoptions["iter0_solver_options"]["mipgap"] = cfg.iter0_mipgap
-        shoptions["solver_options_layers"].append(
-            sputils.solver_options_layer(
-                "iter0", {"mipgap": cfg.iter0_mipgap}))
-    if _hasit(cfg, "iterk_mipgap"):
-        shoptions["iterk_solver_options"]["mipgap"] = cfg.iterk_mipgap
-        shoptions["solver_options_layers"].append(
-            sputils.solver_options_layer(
-                "iterk", {"mipgap": cfg.iterk_mipgap}))
+    shoptions.update(shared_solver_options(cfg, is_hub=is_hub))
     if _hasit(cfg, "reduced_costs"):
         shoptions["rc_bound_tol"] = cfg.rc_bound_tol
-    if _hasit(cfg, "solver_log_dir"):
-        if is_hub or not cfg.get("hub_only_solver_logs", False):
-            shoptions["solver_log_dir"] = cfg.solver_log_dir
     if _hasit(cfg, "obbt"):
-        shoptions["presolve_options"] = {
-            "obbt" : cfg.obbt,
-            "obbt_options" : {
-                "nonant_variables_only" : not cfg.full_obbt,
-                "solver_name": cfg.solver_name if cfg.obbt_solver is None else cfg.obbt_solver,
-                "solver_options" : sputils.option_string_to_dict(cfg.obbt_solver_options)
-            },
-        }
+        shoptions["presolve_options"] = shared_presolve_options(cfg)
 
     if cfg.get("bundles_per_rank") is not None and cfg.bundles_per_rank > 0:
         raise RuntimeError(
@@ -326,6 +348,11 @@ def add_multistage_options(cylinder_dict,all_nodenames,branching_factors):
     return cylinder_dict
 
 def lshaped_options(cfg):
+    from mpisppy.utils.config import (
+        LSHAPED_FORWARD_NONE,
+        LSHAPED_OPTIONS,
+        LSHAPED_PYTHON_OPTIONS,
+    )
     if _hasit(cfg, "solver_options"):
         odict = sputils.option_string_to_dict(cfg.solver_options)
     else:
@@ -335,14 +362,121 @@ def lshaped_options(cfg):
         "root_solver": cfg.solver_name,
         "sp_solver": cfg.solver_name,
         "sp_solver_options" : odict,
+        "root_solver_options": dict(odict),
         "lshaped_cut_generator": cfg.get("lshaped_cut_generator",
                                          ifmissing="standard_l1"),
         "max_iter": cfg.max_iterations,
         "verbose": False,
-        "root_scenarios":None
+        "root_scenarios":None,
+        "abs_gap": cfg.get("abs_gap", 1e-6),
+        "rel_gap": cfg.get("rel_gap", 1e-4),
    }
 
+    if not cfg.get('lshaped_legacy', False):
+        # Only replace generic defaults. CLI/programmatic assignments, even
+        # assignments equal to a generic default, remain authoritative.
+        assigned = {value.name() for value in cfg.user_values()}
+        for key, configured, generic_default in (
+                ('max_iter', 'max_iterations', 1), ('abs_gap', 'abs_gap', 0.),
+                ('rel_gap', 'rel_gap', .05), ('max_stalled_iters', 'max_stalled_iters', 100)):
+            value = cfg.get(configured)
+            lshoptions[key] = (value if configured in assigned or
+                               (value is not None and value != generic_default)
+                               else LSHAPED_DEFAULTS[key])
+
+    for key in ("time_limit", "presolve", "slurm_buffer_seconds"):
+        value = cfg.get(key)
+        if value is not None:
+            lshoptions[key] = value
+    for key, _, _, _ in LSHAPED_OPTIONS + LSHAPED_PYTHON_OPTIONS:
+        configured = "lshaped_" + key
+        value = cfg.get(configured)
+        if value is not None or (key in LSHAPED_FORWARD_NONE and configured in cfg):
+            lshoptions[key] = value
+    lshoptions.setdefault('max_cuts_per_scenario',
+                          2 if lshoptions.get('neighborhood_master', False) else 1)
+    stabilization = cfg.get("lshaped_stabilization")
+    if stabilization is not None:
+        lshoptions["synchronous_stabilization"] = stabilization
+    if cfg.get('lshaped_cut_groups_file') is not None:
+        from mpisppy.utils.lshaped.grouping import solution_grouping_requested
+        if solution_grouping_requested(lshoptions):
+            raise ValueError('Solution grouping conflicts with lshaped_cut_groups_file')
+        if cfg.get('lshaped_cut_group_count') is not None:
+            raise ValueError('Specify lshaped_cut_group_count or lshaped_cut_groups_file, not both')
+        if cfg.get('lshaped_cut_groups') is not None:
+            raise ValueError('Specify lshaped_cut_groups or lshaped_cut_groups_file, not both')
+        with open(cfg.lshaped_cut_groups_file) as stream:
+            groups = json.load(stream)
+        if not isinstance(groups, dict):
+            raise ValueError('lshaped_cut_groups_file must contain a JSON object')
+        lshoptions['cut_groups'] = groups
+
+    if cfg.get('lshaped_cut_group_scales_file') is not None:
+        if cfg.get('lshaped_cut_group_scales') is not None:
+            raise ValueError('Specify lshaped_cut_group_scales or lshaped_cut_group_scales_file, not both')
+        with open(cfg.lshaped_cut_group_scales_file) as stream:
+            scales = json.load(stream)
+        if not isinstance(scales, list):
+            raise ValueError('lshaped_cut_group_scales_file must contain a JSON list')
+        lshoptions['cut_group_scales'] = scales
+
+    from mpisppy.utils.lshaped.grouping import validate_grouping_options
+    automatic = validate_grouping_options(lshoptions)
+    if automatic and cfg.get('lshaped_legacy', False):
+        raise ValueError('Solution grouping is supported by the new L-shaped driver, not lshaped_legacy')
+
+    if lshoptions.get('cut_group_count') is not None:
+        if lshoptions.get('cut_groups') is not None:
+            raise ValueError('Specify lshaped_cut_group_count or lshaped_cut_groups, not both')
+        if lshoptions.get('cut_aggregation', 'groups') != 'groups':
+            raise ValueError('lshaped_cut_group_count requires groups or an omitted aggregation mode')
+    lshoptions.setdefault('cut_aggregation',
+                          'groups' if automatic or lshoptions.get('cut_group_count') is not None else 'multicut')
+
     return lshoptions
+
+def lshaped_runtime_options(cfg):
+    """Options for the distributed cut hub and its master solver role."""
+    options = lshaped_options(cfg)
+    common = shared_solver_options(cfg, is_hub=True)
+    subproblem = copy.deepcopy(common)
+    master = copy.deepcopy(common)
+    for role, configured in (("lshaped_subproblem", subproblem),
+                             ("lshaped_master", master)):
+        apply_solver_specs(role, {"opt_kwargs": {"options": configured}}, cfg)
+    neighborhood = copy.deepcopy(master)
+    # Keep only role overrides here. The main configuration may still change
+    # in an application callback before deferred cylinder preparation.
+    neighborhood['solver_options_layers'] = []
+    apply_solver_specs('lshaped_neighborhood',
+                       {'opt_kwargs': {'options': neighborhood}}, cfg)
+    if cfg.get('lshaped_neighborhood_solver_name'):
+        options['neighborhood_solver'] = cfg.lshaped_neighborhood_solver_name
+    options.update(
+        neighborhood_solver_options_layers=neighborhood['solver_options_layers'],
+        solver_name=subproblem["solver_name"],
+        sp_solver=subproblem["solver_name"],
+        solver_options_layers=subproblem["solver_options_layers"],
+        root_solver=master["solver_name"],
+        root_solver_options_layers=master["solver_options_layers"],
+        # The complete layers above are authoritative. Direct solve_lshaped
+        # callers can still supply these flat dictionaries as base defaults;
+        # configured layers (including thread caps) take precedence.
+        sp_solver_options={}, root_solver_options={},
+        solver_log_dir=common.get("solver_log_dir"),
+        hub_only_solver_logs=cfg.get("hub_only_solver_logs", False),
+        root_solver_log_dir=(None if cfg.get("hub_only_solver_logs", False)
+                             else common.get("solver_log_dir")),
+        **{"tee-rank0-solves": cfg.get("tee_rank0_solves", False)})
+    options['presolve_options'] = shared_presolve_options(cfg, subproblem['solver_name'])
+    for key in ("display_progress", "display_convergence_detail", "display_timing",
+                "verbose", "initial_outer_bound"):
+        value = cfg.get(key)
+        if value is not None:
+            options[key] = value
+    return options
+
 
 def ph_hub(
         cfg,
@@ -1924,9 +2058,46 @@ def lshaped_hub(
         scenario_denouement,
         all_scenario_names,
         scenario_creator_kwargs=None,
+        extensions=None,
+        extension_kwargs=None,
+        root_scenarios=(),
+        master_creator=None,
+        master_creator_kwargs=None,
+        incumbent_source=None,
+):
+    """Declare L-shaped cylinders without constructing or solving scenarios.
+
+    WheelSpinner includes the required single-rank master and prepares the
+    final configuration after application callbacks have run. Set
+    ``cfg.lshaped_legacy`` or call ``legacy_lshaped_hub`` for the old path.
+    """
+    if cfg.get("lshaped_legacy", False):
+        if (extensions is not None or extension_kwargs is not None or root_scenarios
+                or master_creator is not None or master_creator_kwargs is not None
+                or incumbent_source is not None):
+            raise ValueError("New L-shaped factory arguments are not supported by legacy_lshaped_hub")
+        return legacy_lshaped_hub(cfg, scenario_creator, scenario_denouement,
+                                 all_scenario_names, scenario_creator_kwargs)
+    from mpisppy.utils.lshaped.prepare import lshaped_cylinders
+    hub, _ = lshaped_cylinders(
+        all_scenario_names, scenario_creator, lshaped_runtime_options(cfg),
+        scenario_creator_kwargs=scenario_creator_kwargs,
+        root_scenarios=root_scenarios, master_creator=master_creator,
+        master_creator_kwargs=master_creator_kwargs, incumbent_source=incumbent_source,
+        extensions=extensions, extension_kwargs=extension_kwargs,
+        scenario_denouement=scenario_denouement)
+    return hub
+
+
+def legacy_lshaped_hub(
+        cfg,
+        scenario_creator,
+        scenario_denouement,
+        all_scenario_names,
+        scenario_creator_kwargs=None,
 ):
     from mpisppy.cylinders.hub import LShapedHub
-    from mpisppy.opt.lshaped import LShapedMethod
+    from mpisppy.opt.lshaped_legacy import LShapedMethod
     hub_dict = {
         "hub_class": LShapedHub,
         "hub_kwargs": {
@@ -1957,7 +2128,7 @@ def cross_scenario_cuts_spoke(
 ):
 
     from mpisppy.cylinders.cross_scen_spoke import CrossScenarioCutSpoke
-    from mpisppy.opt.lshaped import LShapedMethod
+    from mpisppy.opt.lshaped_legacy import LShapedMethod
     if _hasit(cfg, "max_solver_threads"):
         sp_solver_options = {"threads":cfg.max_solver_threads}
     else:

@@ -254,7 +254,7 @@ previous methods:
 
 .. testcode::
 
-    from mpisppy.opt.lshaped import LShapedMethod
+    from mpisppy.opt.lshaped_legacy import LShapedMethod
 
     all_scenario_names = ["good", "average", "bad"]
     bounds = {name: -432000 for name in all_scenario_names}

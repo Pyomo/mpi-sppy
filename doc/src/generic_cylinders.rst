@@ -121,9 +121,9 @@ are selected with flags:
 
 - (default) PH -- no flag needed
 - ``--APH`` -- Asynchronous PH (see :ref:`sec-aph`)
-- ``--lshaped-hub`` -- L-shaped (Benders decomposition) for two-stage problems
-- ``--lshaped-cut-generator`` -- Cut generator for L-shaped; either
-  ``standard_l1`` (default) or ``pyomo_feasibility``
+- ``--lshaped-hub`` -- Distributed L-shaped cut hub with an automatic single-rank master
+- ``--lshaped-legacy`` -- Select the legacy implementation with ``--lshaped-hub``
+- ``--lshaped-cut-generator`` -- L-shaped accepts ``standard_l1`` (default)
 - ``--subgradient-hub`` -- Subgradient method
 - ``--fwph-hub`` -- Frank-Wolfe PH
 - ``--ph-primal-hub`` -- PH primal
@@ -150,7 +150,7 @@ Spokes provide bounds and heuristic solutions. Enable them with flags:
 
 - ``--xhatshuffle`` -- Randomly shuffle scenario solutions
 - ``--xhatxbar`` -- Use xbar as a candidate solution
-- ``--xhatlshaped`` -- Use L-shaped method to evaluate candidate solutions (pairs with ``--lshaped-hub``)
+- ``--xhatlshaped`` -- Evaluate candidates for the legacy L-shaped hub (requires ``--lshaped-hub --lshaped-legacy``)
 
 See :ref:`Spokes` for details on each spoke type.
 
@@ -177,34 +177,17 @@ The final evaluation resolves the PH hub's effective solver options when it
 runs, including scheduled and runtime-dynamic option layers.  The option is
 limited to PH and APH hubs.
 
-Running L-Shaped with Spokes
------------------------------
+Running L-Shaped
+----------------
 
-To run L-shaped (Benders decomposition) with bound-computing spokes for
-two-stage problems:
+``--lshaped-hub`` selects the distributed cut hub and automatically adds its
+required single-rank master spoke. The additional neighborhood heuristic
+spoke remains opt-in through ``--lshaped-neighborhood-master``.
 
-.. code-block:: bash
-
-    mpiexec -np 2 python -m mpi4py -m mpisppy.generic_cylinders \
-        --module-name farmer --num-scens 3 \
-        --solver-name gurobi --lshaped-hub --xhatlshaped \
-        --max-iterations 100 --rel-gap 1e-4
-
-.. note::
-   L-shaped is currently implemented for two-stage stochastic programs only.
-   The hub algorithm decomposes by stage, solving a master problem with
-   first-stage variables and subproblems for each scenario.
-
-The default cut generator is ``standard_l1``. It requires continuous
-subproblems and valid solver duals. It does not check convexity; for nonlinear
-subproblems, the user is responsible for providing a formulation where the
-generated cuts are valid. Use ``--lshaped-cut-generator pyomo_feasibility`` to
-select the Pyomo Benders cut generator.
-
-The ``--xhatlshaped`` spoke provides inner bounds (incumbent solutions) by
-evaluating candidate first-stage decisions using the L-shaped method. This
-spoke is designed to work with the ``--lshaped-hub`` and shares the
-decomposition structure.
+See :doc:`lshaped` for installation (including the recommended Ipopt executable),
+a runnable example, rank allocation, defaults, grouping, solver
+settings, extensions, explicit masters and solution output. The guide also
+explains how to select the legacy driver with ``--lshaped-legacy``.
 
 Multistage Options
 -------------------

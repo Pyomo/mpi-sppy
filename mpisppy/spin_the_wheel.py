@@ -14,7 +14,7 @@ from pyomo.environ import value
 from mpisppy import MPI, global_toc, haveMPI
 from mpisppy.utils import nice_join
 from mpisppy.utils.mpi_abort import abort_on_uncaught_exception
-from mpisppy.utils.rank_apportionment import apportion_ranks, rank_to_cylinder
+from mpisppy.utils.rank_apportionment import cylinder_rank_counts, rank_to_cylinder
 from mpisppy.utils.sputils import (
     first_stage_nonant_writer,
     scenario_tree_solution_writer,
@@ -78,6 +78,21 @@ def _report_window_distribution(fullcomm, strata_comm, cylinder_comm,
     if global_rank == 0:
         global_toc(message, True)
 
+def add_required_spokes(hub_dict, spoke_dicts):
+    """Include algorithm-required spokes, leaving explicit instances in place.
+
+    Dictionary factories may declare ``required_spokes`` on the hub. Generic
+    drivers call this before application callbacks so those callbacks can
+    configure every cylinder; WheelSpinner also calls it for direct users.
+    A supplied spoke with the required class replaces the factory default.
+    """
+    for required in hub_dict.get("required_spokes", ()):
+        role = required["spoke_class"]
+        if not any(spoke.get("spoke_class") is role for spoke in spoke_dicts):
+            spoke_dicts.append(required)
+    return spoke_dicts
+
+
 class WheelSpinner:
 
     def __init__(self, hub_dict, list_of_spoke_dict):
@@ -85,6 +100,17 @@ class WheelSpinner:
         Args:
             hub_dict(dict): controls hub creation
             list_of_spoke_dict(list dict): controls creation of spokes
+
+        A cylinder dictionary may supply ``opt_object`` alongside ``opt_class``
+        to reuse an already initialized owner. Its communicator must have the
+        same members and rank order as the assigned cylinder. Keeping that
+        communicator preserves references held by extensions during preparation.
+
+        A hub may declare ``required_spokes`` and a collective
+        ``prepare_cylinders(hub_dict, spoke_dicts, comm_world)`` callback. The
+        callback materializes configured dictionaries in place at run time,
+        before communicator allocation or owner construction. Factories can
+        therefore remain free of model construction and solver calls.
 
         Returns:
             spcomm (Hub or Spoke object): the object that did the work (windowless)
@@ -96,7 +122,7 @@ class WheelSpinner:
         if not haveMPI:
             raise RuntimeError("spin_the_wheel called, but cannot import mpi4py")
         self.hub_dict = hub_dict
-        self.list_of_spoke_dict = list_of_spoke_dict
+        self.list_of_spoke_dict = add_required_spokes(hub_dict, list_of_spoke_dict)
 
         self._ran = False
 
@@ -130,6 +156,11 @@ class WheelSpinner:
 
         hub_dict = self.hub_dict
         list_of_spoke_dict = self.list_of_spoke_dict
+        if comm_world is None:
+            comm_world = MPI.COMM_WORLD
+        prepare = hub_dict.get("prepare_cylinders")
+        if prepare is not None:
+            prepare(hub_dict, list_of_spoke_dict, comm_world)
         # Confirm that the provided dictionaries specifying
         # the hubs and spokes contain the appropriate keys
         if "hub_class" not in hub_dict:
@@ -162,9 +193,6 @@ class WheelSpinner:
             if "opt_kwargs" not in spoke_dict:
                 spoke_dict["opt_kwargs"] = dict()
 
-        if comm_world is None:
-            comm_world = MPI.COMM_WORLD
-
         _key_conversion = {
             "hub_class" : "spcomm_class",
             "hub_kwargs" : "spcomm_kwargs",
@@ -183,6 +211,19 @@ class WheelSpinner:
 
         n_spcomms = len(communicator_list)
 
+        # Some algorithmic roles (the L-shaped master) require an exact count.
+        # Resolve this on every rank before constructing models/communicators.
+        for cylinder in communicator_list:
+            required = getattr(cylinder["spcomm_class"], "required_rank_count", None)
+            if required is not None:
+                requested = cylinder.get("rank_count", required)
+                if requested != required:
+                    raise ValueError(
+                        f"{cylinder['spcomm_class'].__name__} requires "
+                        f"rank_count={required}, got {requested}"
+                    )
+                cylinder["rank_count"] = required
+
         # Create the necessary communicators
         fullcomm = comm_world
         global_rank = fullcomm.Get_rank()
@@ -190,7 +231,8 @@ class WheelSpinner:
         # Flexible rank assignments: each cylinder may request a rank ratio
         # relative to the hub (default 1.0) via a "rank_ratio" dict key.
         #
-        # Equal-rank path (all ratios 1.0, today's only case): build
+        # A rank_count key reserves exactly that many ranks for a cylinder.
+        # Equal-rank path (all ratios 1.0 and no reservations): build
         # strata_comm and cylinder_comm with the uniform split, exactly as
         # before.
         #
@@ -204,9 +246,8 @@ class WheelSpinner:
         # The cylinder index plays strata_rank's role (it selects the
         # spcomm dict and marks the hub as 0).
         rank_ratios = [d.get("rank_ratio", 1.0) for d in communicator_list]
-        rank_counts = None
-        if any(r != 1.0 for r in rank_ratios):
-            rank_counts = apportion_ranks(rank_ratios, fullcomm.Get_size())
+        rank_counts = cylinder_rank_counts(communicator_list, fullcomm.Get_size())
+        if rank_counts is not None:
             global_toc(
                 f"Flexible rank assignment: ratios {rank_ratios} -> "
                 f"per-cylinder rank counts {rank_counts}",
@@ -248,7 +289,16 @@ class WheelSpinner:
 
         # Create the appropriate opt object locally
         opt_kwargs["mpicomm"] = cylinder_comm
-        opt = opt_class(**opt_kwargs)
+        opt = spcomm_dict.get('opt_object')
+        if opt is None:
+            opt = opt_class(**opt_kwargs)
+        else:
+            if not isinstance(opt, opt_class):
+                raise TypeError('opt_object must be an instance of opt_class')
+            if MPI.Comm.Compare(opt.mpicomm, cylinder_comm) not in (MPI.IDENT, MPI.CONGRUENT):
+                raise ValueError('Prepared opt_object has different cylinder membership or rank order')
+            if opt.spcomm is not None:
+                raise ValueError('Prepared opt_object is already attached to a cylinder')
 
         # Create the SPCommunicator object (hub/spoke) with
         # the appropriate SPBase object attached
@@ -282,6 +332,10 @@ class WheelSpinner:
 
         ## give the hub the chance to catch new values
         spcomm.hub_finalize()
+        # Optional local post-solver restoration/callbacks.
+        finalize_solution = getattr(opt, 'finalize_solution', None)
+        if finalize_solution is not None:
+            finalize_solution()
         spcomm.free_windows()
 
         fullcomm.Barrier()
@@ -317,9 +371,8 @@ class WheelSpinner:
         """
         if not self._ran:
             raise RuntimeError("Need to call WheelSpinner.run() before querying solutions.")
-        winner = self._determine_innerbound_winner()
-        if winner:
-            self.spcomm.opt.write_first_stage_solution(solution_file_name,first_stage_solution_writer)
+        self._write_solution('write_first_stage_solution', solution_file_name,
+                             first_stage_solution_writer)
 
     def write_tree_solution(self, solution_directory_name,
             scenario_tree_solution_writer=scenario_tree_solution_writer):
@@ -330,9 +383,8 @@ class WheelSpinner:
         """
         if not self._ran:
             raise RuntimeError("Need to call WheelSpinner.run() before querying solutions.")
-        winner = self._determine_innerbound_winner()
-        if winner:
-            self.spcomm.opt.write_tree_solution(solution_directory_name,scenario_tree_solution_writer)
+        self._write_solution('write_tree_solution', solution_directory_name,
+                             scenario_tree_solution_writer)
 
     def write_tree_nonants(self, solution_file_name):
         """ Write the whole nonant tree (the xhat) to one by-name CSV, if a
@@ -343,9 +395,7 @@ class WheelSpinner:
         """
         if not self._ran:
             raise RuntimeError("Need to call WheelSpinner.run() before querying solutions.")
-        winner = self._determine_innerbound_winner()
-        if winner:
-            self.spcomm.opt.write_tree_nonants(solution_file_name)
+        self._write_solution('write_tree_nonants', solution_file_name)
 
     def local_nonant_cache(self):
         """ Returns a dict with non-anticipative values at each local node
@@ -361,7 +411,28 @@ class WheelSpinner:
                         value(var) for var in node.nonant_vardata_list]
         return local_xhats
 
-    def _determine_innerbound_winner(self):
+    def _solution_writer(self):
+        """Allow a certified solution to have owners in several cylinders.
+
+        An optional ``opt.solution_writer_for(winner_index)`` returns this
+        rank's writer or None. It is called on every rank, including when no
+        winner exists (-1); the default retains the single-cylinder behavior.
+        """
+        winner = self._determine_innerbound_winner(return_index=True)
+        adapter = getattr(self.spcomm.opt, 'solution_writer_for', None)
+        if adapter is not None:
+            return adapter(winner)
+        return self.spcomm.opt if self.spcomm.strata_rank == winner else None
+
+    def _write_solution(self, method, *args):
+        writer = self._solution_writer()
+        prepare = getattr(writer, 'prepare_solution_write', None)
+        if prepare is not None:
+            prepare(method)
+        if writer is not None:
+            getattr(writer, method)(*args)
+
+    def _determine_innerbound_winner(self, return_index=False):
         if self.spcomm.global_rank == 0:
             if self.spcomm.last_ib_idx is None:
                 best_strata_rank = -1
@@ -372,7 +443,7 @@ class WheelSpinner:
             best_strata_rank = None
 
         best_strata_rank = self.spcomm.fullcomm.bcast(best_strata_rank, root=0)
-        return (self.spcomm.strata_rank == best_strata_rank)
+        return best_strata_rank if return_index else self.spcomm.strata_rank == best_strata_rank
 
 def _make_comms(n_spcomms, fullcomm=None):
     """ Create the strata_comm and cylinder_comm for hub/spoke style runs

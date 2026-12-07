@@ -10,12 +10,15 @@
 # Note to developers: things called spcomm are way more than just a comm; SPCommunicator
 
 import contextlib
+import csv
 import importlib
 import inspect
 import logging
+import math
 import os
 import re
 import sys
+import time
 from enum import IntEnum
 
 import numpy as np
@@ -28,6 +31,51 @@ from pyomo.repn import generate_standard_repn
 
 import mpisppy.scenario_tree as scenario_tree
 from mpisppy import MPI, haveMPI, tt_timer
+
+
+def slurm_deadline(options):
+    """Return (perf_counter deadline, epoch end, buffer), or three Nones.
+
+    Slurm's allocation clock can predate solver startup. Convert its absolute
+    end time once; later deadline checks must use the monotonic run clock.
+    """
+    configured = options.get("slurm_buffer_seconds")
+    if configured is None:
+        return None, None, None
+    try:
+        buffer_seconds = float(configured)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("slurm_buffer_seconds must be a nonnegative number") from exc
+    if not math.isfinite(buffer_seconds) or buffer_seconds < 0:
+        raise ValueError("slurm_buffer_seconds must be a nonnegative finite number")
+    raw_end_time = os.environ.get("SLURM_JOB_END_TIME")
+    if raw_end_time is None:
+        raise RuntimeError(
+            "slurm_buffer_seconds was set, but SLURM_JOB_END_TIME is not "
+            "available. Use this option inside a Slurm allocation whose "
+            "environment exports the job end time.")
+    try:
+        end_time = float(raw_end_time)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"SLURM_JOB_END_TIME must be a Unix timestamp; got {raw_end_time!r}") from exc
+    if not math.isfinite(end_time):
+        raise RuntimeError("SLURM_JOB_END_TIME must be a finite Unix timestamp")
+    remaining = end_time - time.time() - buffer_seconds
+    return time.perf_counter() + remaining, end_time, buffer_seconds
+
+
+def bound_gaps(inner_bound, outer_bound, is_minimizing=True):
+    """Return mpi-sppy's absolute and relative gaps in the original sense.
+
+    Keep the signed gap: callers that certify bounds may distinguish numerical
+    tolerance from a contradictory bound before deciding to terminate.
+    """
+    absolute = (inner_bound - outer_bound if is_minimizing
+                else outer_bound - inner_bound)
+    relative = (absolute / max(1e-10, abs(outer_bound), abs(inner_bound))
+                if absolute != math.inf else math.inf)
+    return absolute, relative
 
 global_rank = MPI.COMM_WORLD.Get_rank()
 
@@ -146,13 +194,22 @@ def first_stage_nonant_writer( file_name, scenario, bundling ):
                 var_name = var_name[(dot_index+1):]
             f.write(f"{var_name},{pyo.value(var)}\n")
 
-def scenario_tree_solution_writer( directory_name, scenario_name, scenario, bundling ):
+def scenario_tree_solution_writer(directory_name, scenario_name, scenario, bundling,
+                                  *, exclude_components=()):
+    """Write scenario variables/expressions, optionally excluding components.
+
+    ``exclude_components`` contains scalar or indexed Pyomo components, whose
+    data are omitted by identity. The default retains the usual full export.
+    """
+    excluded = {id(component) for component in exclude_components}
     with open(os.path.join(directory_name, scenario_name+'.csv'), 'w') as f:
         for var in scenario.component_data_objects(
                 ctype=(pyo.Var, pyo.Expression),
                 descend_into=True,
                 active=True,
                 sort=True):
+            if excluded and id(var.parent_component()) in excluded:
+                continue
             var_name = var.name
             if bundling:  # loose bundling
                 dot_index = var_name.find('.')
@@ -990,7 +1047,7 @@ def write_nonant_tree_csv(file_name, node_to_rows):
                 outfile.write(f"{ndn}, {var_name}, {value}\n")
 
 
-def read_nonant_tree_csv(file_name, node_varname_order):
+def read_nonant_tree_csv(file_name, node_varname_order, strict=False):
     """Read a canonical xhat CSV into a ``{node_name: np.ndarray}`` cache.
 
     Inverse of ``write_nonant_tree_csv``. The file is keyed by (node,
@@ -1001,9 +1058,9 @@ def read_nonant_tree_csv(file_name, node_varname_order):
     Args:
         file_name (str): a CSV written by ``write_nonant_tree_csv``.
         node_varname_order (dict): ``{node_name: [local_var_name, ...]}``.
-            Only these nodes are returned; nodes present in the file but
-            not requested are ignored (so each rank can read just the
-            nodes its local scenarios traverse).
+            Only these nodes are returned; extra nodes are normally ignored.
+        strict (bool): Reject duplicate entries and require exactly the requested
+            node/name mapping. Defaults to False for per-rank tree readers.
 
     Returns:
         dict: ``{node_name: np.ndarray}`` for exactly the requested nodes,
@@ -1024,11 +1081,21 @@ def read_nonant_tree_csv(file_name, node_varname_order):
             # such as x[a,b]) survive the round trip.
             try:
                 ndn, rest = s.split(",", 1)
-                name, val = rest.rsplit(",", 1)
+                if rest.lstrip().startswith('"'):
+                    ndn, name, val = next(csv.reader([s], skipinitialspace=True))
+                else:
+                    name, val = rest.rsplit(",", 1)
             except ValueError:
                 raise RuntimeError(
                     f"{file_name}: malformed data line: {line!r}")
-            parsed.setdefault(ndn.strip(), dict())[name.strip()] = float(val)
+            node_values = parsed.setdefault(ndn.strip(), dict())
+            if strict and name.strip() in node_values:
+                raise RuntimeError(f"{file_name}: duplicate variable {name.strip()!r} at {ndn.strip()}")
+            node_values[name.strip()] = float(val)
+
+    if strict and (set(parsed) != set(node_varname_order) or any(
+            set(parsed[ndn]) != set(names) for ndn, names in node_varname_order.items())):
+        raise RuntimeError(f"{file_name}: node/variable mapping does not match the requested policy")
 
     cache = dict()
     for ndn, names in node_varname_order.items():
@@ -1399,7 +1466,7 @@ _SOLVER_OPTION_TRANSLATIONS = {
         "mosek": "mio_tol_abs_gap",
         # FICO Xpress uses the absolute-gap counterparts.
         "xpress": {
-            "mipabscutoff": "same",
+            "mipabsstop": "same",
             "miprelcutoff": 0.0,
             "mipaddcutoff": 0.0,
         },

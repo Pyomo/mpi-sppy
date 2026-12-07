@@ -242,7 +242,7 @@ MPI.COMM_WORLD.Barrier()
 """
 
 
-def _launch(path, np, env_extra=None):
+def _launch(path, np, env_extra=None, python_args=()):
     """Start the `np`-rank job for the script at `path`. Returns argv, proc.
 
     The session is our own so that `_reap` can take the whole job down and
@@ -256,9 +256,9 @@ def _launch(path, np, env_extra=None):
     # test would wait out its timeout before failing.
     env.pop("MPISPPY_NO_ABORT_HOOK", None)
     env.update(env_extra or {})
-    # Plain python, not "python -m mpi4py": mpi4py's runner would end the
-    # job on its own and the tests would pass without the code under test.
-    argv = ["mpiexec", *_MPIEXEC_ARGS, "-np", str(np), sys.executable, path]
+    # Default to plain Python to exercise the hook. Callers can explicitly
+    # select the mpi4py runner to test its independent job-abort behavior.
+    argv = ["mpiexec", *_MPIEXEC_ARGS, "-np", str(np), sys.executable, *python_args, path]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, env=env,
                             start_new_session=True)
@@ -327,8 +327,8 @@ def _reap(proc):
         time.sleep(0.1)
 
 
-def _run(script, np=2, env_extra=None):
-    """Run `script` as an `np`-rank plain-python job. Returns the result.
+def _run(script, np=2, env_extra=None, python_args=()):
+    """Run `script` as an `np`-rank Python job. Returns the result.
 
     Not subprocess.run: on the timeout path it kills only mpiexec and then
     reads the pipes with no deadline of its own, so an orphaned rank still
@@ -342,7 +342,7 @@ def _run(script, np=2, env_extra=None):
         path = os.path.join(tmpdir, "leg.py")
         with open(path, "w") as f:
             f.write(script)
-        argv, proc = _launch(path, np, env_extra)
+        argv, proc = _launch(path, np, env_extra, python_args)
         try:
             out, err = proc.communicate(timeout=TIMEOUT)
         except BaseException:

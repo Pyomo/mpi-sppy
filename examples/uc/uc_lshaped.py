@@ -6,105 +6,59 @@
 # All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
 # full copyright and license information.
 ###############################################################################
-# general example driver for farmer with cylinders
+"""Solve unit commitment with the distributed L-shaped hub and master.
+
+Run from examples/uc, where the bundled scenario data directories live:
+    mpiexec -np 4 python -m mpi4py uc_lshaped.py \
+        --num-scens 3 --solver-name highs --display-progress
+
+Requires Egret (pip install gridx-egret), HiGHS (pip install highspy), and the
+Ipopt executable (conda install -c conda-forge ipopt). Other LP/MIP solvers can
+be selected with --solver-name. The optional --lshaped-neighborhood-master
+requires one additional MPI rank.
+"""
 
 import uc_funcs as uc
 
 import mpisppy.utils.cfg_vanilla as vanilla
-from mpisppy.cylinders.hub import LShapedHub
-from mpisppy.opt.lshaped import LShapedMethod
-
-# Make it all go
 from mpisppy.spin_the_wheel import WheelSpinner
-from mpisppy.utils import config
+from mpisppy.utils import config, sputils
+
+
+def scenario_creator(scenario_name, **kwargs):
+    """Expose all shared UC decisions as first-stage variables for LP recourse."""
+    model = uc.scenario_creator(scenario_name, **kwargs)
+    node = model._mpisppy_node_list[0]
+    # These variables already have nonanticipativity constraints in the EF.
+    # Promote starts, stops and startup indicators without relaxing integrality.
+    first_stage = node.nonant_vardata_list + node.nonant_ef_suppl_vardata_list
+    sputils.attach_root_node(model, node.cost_expression, first_stage)
+    return model
 
 
 def _parse_args():
     cfg = config.Config()
     cfg.popular_args()
-    cfg.num_scens_required() 
-    cfg.ph_args()
+    cfg.num_scens_required()
     cfg.two_sided_args()
     cfg.lshaped_args()
-    cfg.fwph_args()
-    cfg.xhatlshaped_args()
     cfg.parse_command_line("uc_lshaped")
     return cfg
 
 
 def main():
     cfg = _parse_args()
-
-    # Need default_rho for FWPH, without you get 
-    # uninitialized numeric value error
-    if cfg.fwph and cfg.default_rho is None:
-        print("Must specify a default_rho if using FWPH")
-        quit()
-
-    num_scen = cfg.num_scens
-    fwph = cfg.fwph
-    xhatlshaped = cfg.xhatlshaped
-
-    scenario_creator = uc.scenario_creator
-    scenario_denouement = uc.scenario_denouement
-    scenario_creator_kwargs = {
-        "path": f"./{num_scen}scenarios_r1/"
-    }
-    all_scenario_names = [f"Scenario{i+1}" for i in range(num_scen)]
-
-    # Things needed for vanilla cylinders
-    beans = (cfg, scenario_creator, scenario_denouement, all_scenario_names)
-
-    # Options for the L-shaped method at the hub
-    spo = None if cfg.max_solver_threads is None else {"threads": cfg.max_solver_threads}
-    spo['mipgap'] = 0.005
-    options = {
-        "root_solver": cfg.solver_name,
-        "sp_solver": cfg.solver_name,
-        "sp_solver_options" : spo,
-        "root_solver_options" : spo,
-        "lshaped_cut_generator": cfg.lshaped_cut_generator,
-        #"valid_eta_lb": {n:0. for n in all_scenario_names},
-        "max_iter": cfg.max_iterations,
-        "verbose": False,
-        "root_scenarios":[all_scenario_names[len(all_scenario_names)//2]],
-   }
-
-    # L-shaped hub
-    hub_dict = {
-        "hub_class": LShapedHub,
-        "hub_kwargs": {
-            "options": {
-                "rel_gap": cfg.rel_gap,
-                "abs_gap": cfg.abs_gap,
-            },
+    hub = vanilla.lshaped_hub(
+        cfg, scenario_creator, uc.scenario_denouement,
+        uc.scenario_names_creator(cfg.num_scens),
+        scenario_creator_kwargs={
+            "path": f"./{cfg.num_scens}scenarios_r1/",
+            "num_scens": cfg.num_scens,
         },
-        "opt_class": LShapedMethod,
-        "opt_kwargs": { # Args passed to LShapedMethod __init__
-            "options": options,
-            "all_scenario_names": all_scenario_names,
-            "scenario_creator": scenario_creator,
-            "scenario_creator_kwargs": scenario_creator_kwargs,
-        },
-    }
-
-    # FWPH spoke
-    if fwph:
-        fw_spoke = vanilla.fwph_spoke(*beans, scenario_creator_kwargs=scenario_creator_kwargs)
-        fw_spoke["opt_kwargs"]["PH_options"]["abs_gap"] = 0.
-        fw_spoke["opt_kwargs"]["PH_options"]["rel_gap"] = 1e-5
-        fw_spoke["opt_kwargs"]["rho_setter"] = uc.scenario_rhos
-
-    if xhatlshaped:
-        xhatlshaped_spoke = vanilla.xhatlshaped_spoke(*beans, scenario_creator_kwargs=scenario_creator_kwargs)
-
-    list_of_spoke_dict = list()
-    if fwph:
-        list_of_spoke_dict.append(fw_spoke)
-    if xhatlshaped:
-        list_of_spoke_dict.append(xhatlshaped_spoke)
-
-    WheelSpinner(hub_dict, list_of_spoke_dict).spin()
+    )
+    # The wheel adds the required master and any requested neighborhood master.
+    wheel = WheelSpinner(hub, [])
+    wheel.spin()
 
 
 if __name__ == "__main__":

@@ -115,6 +115,35 @@ def refuse_user_extensions_without_a_hub(cfg, mode, remedy=None):
     )
 
 
+def validate_lshaped_extensions(cfg):
+    """Reject known PH-only selections, not arbitrary application extensions."""
+    if not cfg.get('lshaped_hub', False) or cfg.get('lshaped_legacy', False):
+        return
+    selected = [key for key in (
+        'fixer', 'rc_fixer', 'relaxed_ph_fixer', 'integer_relax_then_enforce',
+        'grad_rho', 'sep_rho', 'coeff_rho', 'sensi_rho',
+        'W_and_xbar_reader', 'W_and_xbar_writer', 'wtracker',
+        'use_norm_rho_updater', 'use_primal_dual_rho_updater',
+        'primal_dual_converger', 'xhat_feasibility_cuts_count',
+    ) if cfg.get(key, False)]
+    selected.extend(key for key in (
+        'starting_mipgap', 'mipgaps_json', 'slamming_directives_file',
+        'detect_W_oscillations', 'interrupt_W_oscillations',
+    ) if cfg.get(key) is not None)
+    if not selected:
+        return
+    flags = ', '.join('--'+key.replace('_', '-') for key in sorted(selected))
+    remedy = 'Remove these options or select a PH-based hub.'
+    if 'starting_mipgap' in selected or 'mipgaps_json' in selected:
+        remedy += (' L-shaped already tightens master and neighborhood MIP gaps; '
+                   'use --lshaped-master-mipgap-ratio and --lshaped-neighborhood-mipgap '
+                   'to configure them.')
+    if 'integer_relax_then_enforce' in selected:
+        remedy += ' Use --lshaped-lp-max-iter or --lshaped-lp-time-limit for its LP-to-MIP phase.'
+    raise ValueError('The distributed --lshaped-hub does not support these PH-specific '
+                     'extension/converger options: '+flags+'. '+remedy)
+
+
 def configure_extensions(hub_dict, module, cfg):
     """Add extensions to hub_dict based on cfg flags.
 
@@ -123,6 +152,7 @@ def configure_extensions(hub_dict, module, cfg):
         module: the model module
         cfg: Config object
     """
+    validate_lshaped_extensions(cfg)
     ext_classes = list()
     # TBD: add cross_scenario_cuts, which also needs a cylinder
 

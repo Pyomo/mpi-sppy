@@ -8,7 +8,6 @@
 ###############################################################################
 import logging
 import math
-import os
 import time
 import warnings
 
@@ -430,48 +429,8 @@ class PHBase(mpisppy.spopt.SPOpt):
         ``perf_counter`` deadline keeps later checks monotonic while preserving
         the scheduler's actual clock origin.
         """
-        self._slurm_deadline = None
-        self._slurm_end_time = None
-        self._slurm_buffer_seconds = None
-
-        configured = options.get("slurm_buffer_seconds", None)
-        if configured is None:
-            return
-        try:
-            buffer_seconds = float(configured)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "slurm_buffer_seconds must be a nonnegative number"
-            ) from exc
-        if not math.isfinite(buffer_seconds) or buffer_seconds < 0:
-            raise ValueError(
-                "slurm_buffer_seconds must be a nonnegative finite number"
-            )
-
-        raw_end_time = os.environ.get("SLURM_JOB_END_TIME")
-        if raw_end_time is None:
-            raise RuntimeError(
-                "slurm_buffer_seconds was set, but SLURM_JOB_END_TIME is not "
-                "available. Use this option inside a Slurm allocation whose "
-                "environment exports the job end time."
-            )
-        try:
-            end_time = float(raw_end_time)
-        except ValueError as exc:
-            raise RuntimeError(
-                f"SLURM_JOB_END_TIME must be a Unix timestamp; got "
-                f"{raw_end_time!r}"
-            ) from exc
-        if not math.isfinite(end_time):
-            raise RuntimeError(
-                "SLURM_JOB_END_TIME must be a finite Unix timestamp"
-            )
-
-        self._slurm_buffer_seconds = buffer_seconds
-        self._slurm_end_time = end_time
-        allocation_seconds_remaining = end_time - time.time()
-        hub_time_limit = allocation_seconds_remaining - buffer_seconds
-        self._slurm_deadline = time.perf_counter() + hub_time_limit
+        (self._slurm_deadline, self._slurm_end_time,
+         self._slurm_buffer_seconds) = sputils.slurm_deadline(options)
 
     def _slurm_limit_message(self):
         """Describe the Slurm deadline using values current at log time."""

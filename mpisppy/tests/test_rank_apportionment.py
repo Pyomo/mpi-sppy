@@ -14,11 +14,37 @@ import unittest
 from mpisppy.utils.rank_apportionment import (
     apportion_ranks,
     cylinder_bases,
+    cylinder_rank_counts,
     rank_to_cylinder,
 )
 
 
 class TestApportionRanks(unittest.TestCase):
+
+    def test_fixed_master_rank(self):
+        for n_proc in range(3, 30):
+            counts = cylinder_rank_counts(
+                [{}, {"rank_count": 1}, {"rank_ratio": 0.5}], n_proc)
+            self.assertEqual(counts[1], 1)
+            self.assertEqual(sum(counts), n_proc)
+            self.assertGreaterEqual(min(counts), 1)
+
+    def test_fixed_allocation_validation(self):
+        for fixed in ([None], [0, None], [True, None], [1.5, None],
+                      [4, None], [1, 1]):
+            with self.subTest(fixed=fixed), self.assertRaises(ValueError):
+                apportion_ranks([1, 1], 4, fixed)
+        self.assertEqual(apportion_ranks([1, 1], 4, [3, 1]), [3, 1])
+        self.assertEqual(apportion_ranks([1, 2, 1], 9, [None, 1, None]), [4, 1, 4])
+
+    def test_legacy_allocation_layout(self):
+        self.assertIsNone(cylinder_rank_counts([{}, {}], 4))
+        self.assertEqual(cylinder_rank_counts([{}, {"rank_ratio": .5}], 6), [4, 2])
+
+    def test_nonfinite_ratio_rejected(self):
+        for ratio in (float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                apportion_ranks([1, ratio], 4)
 
     def test_equal_ratios_divisible(self):
         # Clean split when ranks divide evenly among equal cylinders.

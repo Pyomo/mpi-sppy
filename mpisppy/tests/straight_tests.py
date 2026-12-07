@@ -225,10 +225,8 @@ _doone(cmdstr)
 
 
 #####################################################
-# L-shaped with a multi-rank hub (regression test for issue #551).
-# farmer_lshapedhub.py builds the middle scenario into the root problem
-# (root_scenarios), so with one scenario per rank this exercises the
-# subproblem index bookkeeping in mpisppy.utils.lshaped_cuts.set_ls.
+# Distributed L-shaped with a multi-rank hub and a separate master.
+# Use moving references so this smoke test does not require Ipopt.
 lshaped_path = os.path.abspath(
     os.path.join(_tests_dir, "..", "..", "examples", "farmer", "farmer_lshapedhub.py")
 )
@@ -240,7 +238,18 @@ cmdstr = (
     f"--max-iterations=50 "
     f"--solver-name={shlex.quote(solver_name)} "
     f"--max-solver-threads 1 "
-    f"--rel-gap=0.0"
+    f"--rel-gap=0.0 "
+    f"--lshaped-stabilization-initial-reference xbar "
+    f"--lshaped-stabilization-initial-reference-weight 0"
+)
+
+_doone(cmdstr)
+
+# Preserve the legacy embedded-scenario indexing regression (issue #551).
+cmdstr = (
+    f"mpiexec -np 3 {pyexe} {python_args} -m mpi4py -m unittest "
+    "mpisppy.tests.test_lshaped_standard_l1.TestStandardL1LShapedSolve."
+    "test_embedded_farmer_scenario_on_multiple_ranks"
 )
 
 _doone(cmdstr)

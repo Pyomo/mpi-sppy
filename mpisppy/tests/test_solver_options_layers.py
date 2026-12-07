@@ -571,7 +571,7 @@ class TestTranslateSolverOptions(unittest.TestCase):
             self.assertEqual(
                 self._t({"absgap": 1.5, "threads": 4}, name),
                 {
-                    "mipabscutoff": 1.5,
+                    "mipabsstop": 1.5,
                     "miprelcutoff": 0.0,
                     "mipaddcutoff": 0.0,
                     "threads": 4,
@@ -585,7 +585,7 @@ class TestTranslateSolverOptions(unittest.TestCase):
                 {
                     "miprelstop": 0.01,
                     "miprelcutoff": 0.0,
-                    "mipabscutoff": 1.5,
+                    "mipabsstop": 1.5,
                     "mipaddcutoff": 0.0,
                     "threads": 4,
                 },

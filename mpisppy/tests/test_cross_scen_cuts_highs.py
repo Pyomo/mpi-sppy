@@ -6,7 +6,7 @@
 # All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
 # full copyright and license information.
 ###############################################################################
-# LShapedCutGenerator cuts from the HiGHS interfaces (issue #954). These tests
+# CrossScenarioCutGenerator cuts from the HiGHS interfaces (issue #954). These tests
 # require highspy and fail rather than skip without it; CI installs it.
 
 import unittest
@@ -14,11 +14,11 @@ import unittest
 import pyomo.environ as pyo
 from pyomo.repn import generate_standard_repn
 
-from mpisppy.utils.lshaped_cuts import LShapedCutGenerator
+from mpisppy.utils.cross_scen_cuts import CrossScenarioCutGenerator
 
 
-class _LShaped:
-    """Just enough of LShapedMethod for LShapedCutGeneratorData."""
+class _ScenarioOwner:
+    """Scenario ownership metadata for CrossScenarioCutGeneratorData."""
     def __init__(self):
         self.all_scenario_names = ["scen0"]
         self.local_scenario_names = ["scen0"]
@@ -33,7 +33,7 @@ class TestHighsCuts(unittest.TestCase):
         if not pyo.SolverFactory(solver_name).available(exception_flag=False):
             self.fail(f"{solver_name} requires highspy (pip install highspy)")
 
-        ls = _LShaped()
+        ls = _ScenarioOwner()
         root = ls.root
 
         def subproblem_fn(scenario_name):
@@ -46,7 +46,7 @@ class TestHighsCuts(unittest.TestCase):
             m.obj = pyo.Objective(expr=2 * m.y)
             return m, pyo.ComponentMap([(root.x, m.x)])
 
-        root.bender = LShapedCutGenerator()
+        root.bender = CrossScenarioCutGenerator()
         root.bender.set_input(root_vars=[root.x], tol=1e-6)
         root.bender.set_ls(ls)
         root.bender.add_subproblem(

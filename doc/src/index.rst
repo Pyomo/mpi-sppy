@@ -38,6 +38,7 @@ MPI is used.
 
    overview.rst
    hubs.rst
+   lshaped.rst
    spokes.rst
    extensions.rst
    w_oscillation.rst

@@ -43,6 +43,10 @@ class SPBase:
                 scenario_creator.
             variable_probability (fct): returns a list of tuples of (id(var), prob)
                 to set variable-specific probability (similar to PHBase.rho_setter).
+            local_scenarios (dict, optional): Adopt already constructed two-stage
+                models in their existing rank distribution. Their names must
+                partition all_scenario_names; ranks may own no models. No
+                scenario creator calls or model copies are made in this mode.
 
         Attributes:
           local_scenarios (dict of scenario objects): concrete models with 
@@ -62,6 +66,8 @@ class SPBase:
             scenario_creator_kwargs=None,
             variable_probability=None,
             E1_tolerance=1e-5,
+            *,
+            local_scenarios=None,
     ):
         # TODO add missing and private attributes (JP)
         # TODO add a class attribute called ROOTNODENAME = "ROOT"
@@ -108,11 +114,33 @@ class SPBase:
         if options.get("toc", True):
             global_toc("Initializing SPBase")
 
-        if self.n_proc > len(self.all_scenario_names):
+        if local_scenarios is None and self.n_proc > len(self.all_scenario_names):
             raise RuntimeError(f"More ranks ({self.n_proc}) than scenarios"
                                f" ({len(self.all_scenario_names)})")
 
-        self._calculate_scenario_ranks()
+        if local_scenarios is None:
+            self._calculate_scenario_ranks()
+        else:
+            # Adopt already constructed two-stage models, without rebuilding or
+            # redistributing them. Empty ranks still participate in ROOT checks.
+            if self.multistage:
+                raise ValueError('Adopting local_scenarios currently requires two stages')
+            assignments = self.mpicomm.allgather(tuple(local_scenarios))
+            self._has_empty_ranks = any(not group for group in assignments)
+            flat = [name for group in assignments for name in group]
+            if (len(flat) != len(set(flat)) or set(flat) != set(all_scenario_names)
+                    or len(all_scenario_names) != len(set(all_scenario_names))):
+                raise ValueError('local_scenarios must partition all_scenario_names')
+            indices = {name: i for i, name in enumerate(all_scenario_names)}
+            self._rank_slices = [[indices[name] for name in group] for group in assignments]
+            self.scenario_names_to_rank = {'ROOT': {
+                name: rank for rank, group in enumerate(assignments) for name in group}}
+            self._scenario_slices = [self.scenario_names_to_rank['ROOT'][name]
+                                     for name in all_scenario_names]
+            self._scenario_tree = sputils._ScenTree(self.all_nodenames, all_scenario_names)
+            self.nonleaves = {node.name: node for node in self._scenario_tree.nonleaves}
+            self.local_scenario_names = list(local_scenarios)
+            self.scenario_creator = lambda name, **kwargs: local_scenarios[name]
         if "bundles_per_rank" in self.options and self.options["bundles_per_rank"] > 0:
             raise RuntimeError(
                 "Loose bundling (bundles_per_rank > 0) was removed in 2026.\n"
@@ -131,10 +159,11 @@ class SPBase:
             prepare_linear_surrogate_data(scenario)
         self._attach_varid_to_nonant_index()
         self._create_communicators()
-        self._verify_linear_surrogates()
-        self._verify_nonant_lengths()
-        if not self.options.get("turn_off_names_check", False):
-            self._verify_nonant_names()
+        if self.all_scenario_names:
+            self._verify_linear_surrogates()
+            self._verify_nonant_lengths()
+            if not self.options.get("turn_off_names_check", False):
+                self._verify_nonant_names()
         self._set_sense()
         self._use_variable_probability_setter()
         self._set_solution_cache()
@@ -151,13 +180,24 @@ class SPBase:
         free; now that every local scenario and the ROOT comm (which spans all
         scenarios) exist, give it a valid global bound.  No-op for non-CVaR runs.
         """
-        if not self.local_scenarios:
-            return
-        first = next(iter(self.local_scenarios.values()))
-        if not hasattr(first, "_mpisppy_cvar_eta"):
-            return
-        from mpisppy.utils.cvar import set_cvar_eta_bounds
-        set_cvar_eta_bounds(self.local_scenarios, self.comms["ROOT"])
+        comm = self.comms['ROOT']
+        owned_comm = None
+        if getattr(self, '_has_empty_ranks', False):
+            # The CVaR helper requires nonempty local inputs. Its communicator
+            # must still span every scenario, including adopted distributions.
+            owned_comm = comm.Split(0 if self.local_scenarios else MPI.UNDEFINED)
+            comm = owned_comm
+        try:
+            if not self.local_scenarios:
+                return
+            first = next(iter(self.local_scenarios.values()))
+            if not hasattr(first, "_mpisppy_cvar_eta"):
+                return
+            from mpisppy.utils.cvar import set_cvar_eta_bounds
+            set_cvar_eta_bounds(self.local_scenarios, comm)
+        finally:
+            if owned_comm is not None and owned_comm != MPI.COMM_NULL:
+                owned_comm.Free()
 
 
     def _set_sense(self, comm=None):
@@ -171,14 +211,10 @@ class SPBase:
                 "All scenario models must have the same "
                 "model sense (minimize or maximize)"
             )
-        self.is_minimizing = is_min
-
-        if self.n_proc <= 1:
-            return
-
-        # Check that all the ranks agree
-        global_senses = self.mpicomm.gather(is_min, root=0)
-        if self.cylinder_rank != 0:
+        global_senses = self.mpicomm.allgather(is_min if self.local_scenarios else None)
+        global_senses = [sense for sense in global_senses if sense is not None]
+        if not global_senses:
+            self.is_minimizing = True
             return
         sense = global_senses[0]
         clear = all(val == sense for val in global_senses)
@@ -187,6 +223,7 @@ class SPBase:
                 "All scenario models must have the same "
                 "model sense (minimize or maximize)"
             )
+        self.is_minimizing = sense
 
     def _verify_nonant_lengths(self):
         local_node_nonant_lengths = {}   # keys are tree node names
@@ -204,14 +241,15 @@ class SPBase:
                             f"variables: {mylen} vs. {local_node_nonant_lengths[ndn]}")
 
         # compute node values(reduction)
-        for ndn, val in local_node_nonant_lengths.items():
-            local_val = np.array([val], 'i')
+        for ndn in self.comms:
+            val = local_node_nonant_lengths.get(ndn)
+            local_val = np.array([-1 if val is None else val], 'i')
             max_val = np.zeros(1, 'i')
             self.comms[ndn].Allreduce([local_val, MPI.INT],
                                       [max_val, MPI.INT],
                                       op=MPI.MAX)
 
-            if val != int(max_val[0]):
+            if val is not None and val != int(max_val[0]):
                 raise RuntimeError(f"Tree node {ndn} has scenarios with different numbers of non-anticipative "
                         f"variables: {val} vs. max {max_val[0]}")
 
@@ -254,15 +292,18 @@ class SPBase:
                         f"'{sname}'."
                     )
 
-        for node_name, (signatures, _) in local_signatures.items():
-            signature_bytes = repr(signatures).encode()
-            digest = hashlib.sha256(signature_bytes).digest()[:4]
-            local_hash = np.frombuffer(digest, dtype=np.int32).copy()
+        for node_name in self.comms:
+            entry = local_signatures.get(node_name)
+            digest = hashlib.sha256(repr(entry[0]).encode()).digest()[:4] if entry else None
+            local_hash = (np.frombuffer(digest, dtype=np.int32).copy() if entry else
+                          np.array([np.iinfo(np.int32).min], dtype=np.int32))
             max_hash = np.zeros(1, dtype=np.int32)
             min_hash = np.zeros(1, dtype=np.int32)
             self.comms[node_name].Allreduce(
                 [local_hash, MPI.INT], [max_hash, MPI.INT], op=MPI.MAX
             )
+            if entry is None:
+                local_hash[0] = np.iinfo(np.int32).max
             self.comms[node_name].Allreduce(
                 [local_hash, MPI.INT], [min_hash, MPI.INT], op=MPI.MIN
             )
@@ -305,15 +346,18 @@ class SPBase:
                             f"mismatch between scenarios {ref_scen} and {k}.")
 
         # --- cross-rank check (via deterministic hash) ---
-        for ndn, (names, _) in local_node_names.items():
-            name_str = ",".join(names)
-            h = hashlib.sha256(name_str.encode()).digest()[:4]
-            local_hash = np.frombuffer(h, dtype=np.int32).copy()
+        for ndn in self.comms:
+            entry = local_node_names.get(ndn)
+            h = hashlib.sha256(','.join(entry[0]).encode()).digest()[:4] if entry else None
+            local_hash = (np.frombuffer(h, dtype=np.int32).copy() if entry else
+                          np.array([np.iinfo(np.int32).min], dtype=np.int32))
             max_hash = np.zeros(1, dtype=np.int32)
             min_hash = np.zeros(1, dtype=np.int32)
             self.comms[ndn].Allreduce([local_hash, MPI.INT],
                                       [max_hash, MPI.INT],
                                       op=MPI.MAX)
+            if entry is None:
+                local_hash[0] = np.iinfo(np.int32).max
             self.comms[ndn].Allreduce([local_hash, MPI.INT],
                                       [min_hash, MPI.INT],
                                       op=MPI.MIN)
@@ -404,6 +448,7 @@ class SPBase:
         self.scenarios_constructed = True
 
     def _attach_nonant_indices(self):
+        _nonant_indices = {}
         for (sname, scenario) in self.local_scenarios.items():
             _nonant_indices = dict()
             _all_surrogate_nonants = ComponentSet()
@@ -621,6 +666,14 @@ class SPBase:
                     global_concats[ndn] = np.zeros(nlens[ndn], dtype='d')
 
         # sum local conditional probabilities
+        if getattr(self, '_has_empty_ranks', False):
+            # Adopted distributions are two-stage; empty ranks contribute zero
+            # to the same ROOT vector rather than skipping its reduction.
+            length = self.mpicomm.allreduce(len(local_concats.get('ROOT', ())), op=MPI.MAX)
+            if 'ROOT' not in local_concats:
+                nodenames.append('ROOT')
+                local_concats['ROOT'] = np.zeros(length, dtype='d')
+                global_concats['ROOT'] = np.zeros(length, dtype='d')
         for k,s in self.local_scenarios.items():
             for node in s._mpisppy_node_list:
                 ndn = node.name

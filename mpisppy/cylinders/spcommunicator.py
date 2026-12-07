@@ -38,11 +38,11 @@ from mpisppy.cylinders.spwindow import (
     padded_len_n_doubles,
 )
 from mpisppy.utils.rank_apportionment import (
-    apportion_ranks,
     cylinder_bases,
+    cylinder_rank_counts,
     rank_to_cylinder,
 )
-from mpisppy.utils.sputils import is_persistent
+from mpisppy.utils.sputils import bound_gaps, is_persistent
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,24 @@ _GLOBAL_OR_SCALAR_FIELDS = frozenset((
     Field.NONANT_LOWER_BOUNDS,
     Field.NONANT_UPPER_BOUNDS,
     Field.EXPECTED_REDUCED_COST,
+    Field.LSHAPED_CANDIDATE,
+    Field.LSHAPED_EVALUATION,
+    Field.LSHAPED_ACK,
+    Field.LSHAPED_EVALUATION_ACK,
+    Field.LSHAPED_CONTROL,
+    Field.LSHAPED_REFERENCE,
+    Field.LSHAPED_HEURISTIC_CANDIDATE,
+    Field.LSHAPED_HEURISTIC_EVALUATION,
+    Field.LSHAPED_HEURISTIC_ACK,
+    Field.LSHAPED_HEURISTIC_EVALUATION_ACK,
+    Field.LSHAPED_HEURISTIC_CONTROL,
+    Field.LSHAPED_HEURISTIC_REFERENCE,
+    Field.LSHAPED_EXTRA_HEURISTIC_CANDIDATE,
+    Field.LSHAPED_EXTRA_HEURISTIC_EVALUATION,
+    Field.LSHAPED_EXTRA_HEURISTIC_ACK,
+    Field.LSHAPED_EXTRA_HEURISTIC_EVALUATION_ACK,
+    Field.LSHAPED_EXTRA_HEURISTIC_CONTROL,
+    Field.LSHAPED_EXTRA_HEURISTIC_REFERENCE,
 ))
 
 # Per-scenario fields that require *strict* coherence when assembled across
@@ -444,8 +462,9 @@ class SPCommunicator:
         # for the code paths shared with the equal-rank case.
         self._flex_ranks = strata_comm is None
         if self._flex_ranks:
-            rank_ratios = [d.get("rank_ratio", 1.0) for d in communicators]
-            self.rank_counts = apportion_ranks(rank_ratios, fullcomm.Get_size())
+            self.rank_counts = cylinder_rank_counts(communicators, fullcomm.Get_size())
+            if self.rank_counts is None:
+                raise ValueError("Flexible communicators require a rank allocation request")
             self._cylinder_bases = cylinder_bases(self.rank_counts)
             self.cylinder_index, _ = rank_to_cylinder(self.global_rank, self.rank_counts)
             self.strata_rank = self.cylinder_index
@@ -851,12 +870,19 @@ class SPCommunicator:
                 )
             return self._flex_get_single_source(buf, field, origin, synchronize)
 
+        return self.get_receive_buffer_from_rank(buf, field, origin, synchronize)
+
+    def get_receive_buffer_from_rank(self, buf, field, window_rank, synchronize=False):
+        """Read one publisher addressed in the window communicator.
+
+        Unlike ``get_receive_buffer``, ``window_rank`` is never a cylinder
+        index. This also serves consumers collecting owner-published packets
+        whose variable-length records do not use scenario overlap maps.
+        """
         if synchronize:
             self.cylinder_comm.Barrier()
-
         last_id = buf.id()
-
-        self.window.get(buf.window_array(), origin, field)  # padded view
+        self.window.get(buf.window_array(), window_rank, field)
 
         new_id = int(buf.array()[-1])  # logical view
 
@@ -1007,20 +1033,8 @@ class SPCommunicator:
         rank. Every rank of the cylinder holds the identical value, so reading
         the base rank is sufficient and keeps the cross-cylinder write_id
         agreement check (every local rank reads the same remote rank)."""
-        window_rank = self._cylinder_bases[peer_cylinder]
-        if synchronize:
-            self.cylinder_comm.Barrier()
-        last_id = buf.id()
-        self.window.get(buf.window_array(), window_rank, field)
-        new_id = int(buf.array()[-1])
-        if not self._write_ids_agree(new_id, synchronize):
-            buf._is_new = False
-            return False
-        if new_id > last_id:
-            # data is already in buf from the Get above
-            return self._mark_new(buf, new_id)
-        buf._is_new = False
-        return False
+        return self.get_receive_buffer_from_rank(
+            buf, field, self._cylinder_bases[peer_cylinder], synchronize)
 
     def _flex_get_multi_source(self, buf, field, peer_cylinder, consistency):
         """Assemble a per-scenario field from several of a peer cylinder's
@@ -1397,18 +1411,5 @@ class SPCommunicator:
         """ Compute the current absolute and relative gaps,
             using the current self.BestInnerBound and self.BestOuterBound
         """
-        if self.opt.is_minimizing:
-            abs_gap = self.BestInnerBound - self.BestOuterBound
-        else:
-            abs_gap = self.BestOuterBound - self.BestInnerBound
-
-        if abs_gap != inf:
-            rel_gap = ( abs_gap /
-                        max(1e-10,
-                            abs(self.BestOuterBound),
-                            abs(self.BestInnerBound),
-                           )
-                      )
-        else:
-            rel_gap = inf
-        return abs_gap, rel_gap
+        return bound_gaps(self.BestInnerBound, self.BestOuterBound,
+                          self.opt.is_minimizing)
