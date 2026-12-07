@@ -236,6 +236,65 @@ class TestFileXhatHappyPath(unittest.TestCase):
         finally:
             os.remove(path)
 
+    def test_caches_file_values_not_restored_ones(self):
+        """Issue #884: the solution caches are filled from whatever is on
+        the nonants when update_if_improving runs. The restore puts back
+        the xhat_prep cache, taken before any solve (None -> NaN), so the
+        update has to see the file's values, not the restored ones. Runs
+        the real Spoke.update_if_improving and
+        SPBase.update_best_solution_if_improving; only the sends to the
+        hub are stubbed."""
+        path = _write_npy([1.0, 0.0, 1.0])
+        try:
+            sp = _make_sp(options={"xhat_from_file": path})
+            helper = _make_helper(sp, evaluate_result=42.0)
+
+            def _evaluate(nonant_cache):  # like Xhat_Eval: fixes the nonants
+                for s in sp.local_scenarios.values():
+                    for v, val in zip(s._mpisppy_data.nonant_indices.values(),
+                                      nonant_cache["ROOT"]):
+                        v.fix(val)
+                return 42.0
+
+            def _restore():  # the pre-solve cache: no values yet
+                for s in sp.local_scenarios.values():
+                    for v in s._mpisppy_data.nonant_indices.values():
+                        v.unfix()
+                        v.set_value(None)
+
+            helper.opt.evaluate = _evaluate
+            helper.opt._restore_nonants = _restore
+            helper.opt.update_best_solution_if_improving = \
+                sp.update_best_solution_if_improving
+            del helper.update_if_improving  # use the real Spoke method
+            helper.is_minimizing = True
+            helper.best_inner_bound = math.inf
+            sent = []
+            helper.send_latest_xhat = lambda: sent.append("latest")
+            helper.send_best_xhat = lambda: sent.append("best")
+            helper.send_bound = lambda value: sent.append(value)
+            helper._maybe_write_incumbent_on_improvement = lambda: None
+
+            helper._try_file_xhat()
+
+            self.assertEqual(helper.best_inner_bound, 42.0)
+            self.assertEqual(sp.best_solution_obj_val, 42.0)
+            self.assertEqual(sent, ["latest", 42.0, "best"])
+            for s in sp.local_scenarios.values():
+                np.testing.assert_array_equal(
+                    s._mpisppy_data.latest_nonant_solution_cache,
+                    [1.0, 0.0, 1.0])
+                cache = s._mpisppy_data.best_solution_cache
+                self.assertEqual(
+                    [cache[v] for v in
+                     s._mpisppy_data.nonant_indices.values()],
+                    [1, 0, 1])
+                # and the main loop still starts from the restored state
+                for v in s._mpisppy_data.nonant_indices.values():
+                    self.assertIsNone(v.value)
+        finally:
+            os.remove(path)
+
     def test_infeasible_like_eobj_does_not_update_but_still_restores(self):
         """When evaluate reports a non-finite objective (some scenario
         was infeasible), the helper must NOT call update_if_improving —

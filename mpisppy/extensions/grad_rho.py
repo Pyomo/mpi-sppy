@@ -43,6 +43,9 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
 
         self.eval_at_xhat = cfg.eval_at_xhat
         self.indep_denom = cfg.indep_denom
+        # The BEST_XHAT receive buffer; register_receive_fields sets it, and
+        # only when eval_at_xhat asks for the gradient at the incumbent.
+        self.best_xhat_buf = None
         # remembers the last reported zero-rho count to avoid log spam
         self._rho_report_state = {}
 
@@ -181,24 +184,49 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
 
         return
 
+    def _xhat_by_scenario(self):
+        """ Each local scenario's nonant values from the BEST_XHAT buffer.
+
+        The sending spoke lays the buffer out scenario by scenario, each
+        scenario's nonants followed by its objective value (see
+        InnerBoundSpoke.send_best_xhat), over the same local scenarios
+        this rank holds. Returns None for every scenario when there is no
+        buffer or no incumbent has arrived yet (the buffer is still NaN).
+        """
+        scens = list(self.opt.local_scenarios.values())
+        xhats = dict.fromkeys(scens)
+        if not self.eval_at_xhat or self.best_xhat_buf is None:
+            return xhats
+        values = self.best_xhat_buf.value_array()
+        if np.isnan(values).any():
+            return xhats
+        ci = 0
+        for s in scens:
+            n = len(s._mpisppy_data.nonant_indices)
+            xhats[s] = values[ci:ci + n]
+            ci += n + 1  # skip the scenario's objective value
+        return xhats
+
     def _eval_grad_exprs(self, s, xhat):
-        """ Evaluates the gradient expressions of the objectives for scenario s at xhat (if available) or the current values. """
+        """ Evaluates the gradient expressions of the objectives for scenario s
+        at xhat, this scenario's nonant values from _xhat_by_scenario, or at
+        the current values when xhat is None. The Var values are restored
+        before returning. """
 
         grads = {}
 
-        if self.eval_at_xhat:
-            if True not in np.isnan(self.best_xhat_buf.value_array()):
-                # The cached gradient expressions reference per-sub-scenario
-                # nonant Vars (singletons for unbundled scenarios). All Vars
-                # in a consensus group are equal at an NA-feasible xhat, so
-                # set every one of them to the bundle's xhat value at that
-                # position. Unbundled is the singleton case of the same loop.
-                per_scen_vars = self._per_scen_vars[s]
-                ci = 0
-                for ndn_i in s._mpisppy_data.nonant_indices:
-                    for v in per_scen_vars.get(ndn_i, ()):
-                        v.value = xhat[ci]
-                    ci += 1
+        # The cached gradient expressions reference per-sub-scenario nonant
+        # Vars (singletons for unbundled scenarios). All Vars in a consensus
+        # group are equal at an NA-feasible xhat, so set every one of them
+        # to the bundle's xhat value at that position. Unbundled is the
+        # singleton case of the same loop.
+        saved_values = []
+        if self.eval_at_xhat and xhat is not None:
+            per_scen_vars = self._per_scen_vars[s]
+            for ci, ndn_i in enumerate(s._mpisppy_data.nonant_indices):
+                for v in per_scen_vars.get(ndn_i, ()):
+                    saved_values.append((v, v.value))
+                    v.value = xhat[ci]
 
         # Current-values branch (the default path: cfg.eval_at_xhat is False,
         # or eval_at_xhat is True but no best xhat has been received yet).
@@ -238,6 +266,10 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
         finally:
             for flag, value in zip(flags, saved):
                 flag.value = value
+            # PH and the extensions after this one read the nonants as the
+            # last solve left them, so the xhat values must not stay.
+            for v, value in saved_values:
+                v.value = value
 
         return grads
 
@@ -256,7 +288,15 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
             loc_denom = {s: self._scen_dep_denom(s)
                            for s in opt.local_scenarios.values()}
 
-        costs = {s: self._eval_grad_exprs(s, self.best_xhat_buf.value_array())
+        if self.eval_at_xhat and self.best_xhat_buf is None:
+            # register_receive_fields sets the buffer; it did not run on
+            # this cylinder, or this run has no cylinders.
+            raise RuntimeError(
+                "GradRho with eval_at_xhat never registered a BEST_XHAT buffer; "
+                "it has to run in a hub or spoke (WheelSpinner) alongside "
+                "exactly one xhat spoke")
+        xhats = self._xhat_by_scenario()
+        costs = {s: self._eval_grad_exprs(s, xhats[s])
                      for s in opt.local_scenarios.values()}
 
         local_nodenames = []
@@ -417,11 +457,12 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
         if not self._dynamic_updates_enabled():
             return
         self.update_caches()
-        self.opt.spcomm.get_receive_buffer(
-            self.best_xhat_buf,
-            Field.BEST_XHAT,
-            self.best_xhat_spoke_index,
-        )
+        if self.best_xhat_buf is not None:
+            self.opt.spcomm.get_receive_buffer(
+                self.best_xhat_buf,
+                Field.BEST_XHAT,
+                self.best_xhat_spoke_index,
+            )
         if self._update_recommended():
             self.compute_and_update_rho()
 
@@ -432,9 +473,17 @@ class GradRho(mpisppy.extensions.dyn_rho_base.Dyn_Rho_extension_base):
         pass
 
     def register_receive_fields(self):
+        # Only eval_at_xhat reads the incumbent; otherwise the gradient is
+        # taken at the current values and no xhat spoke is needed.
+        if not self.eval_at_xhat:
+            return
         spcomm = self.opt.spcomm
-        best_xhat_ranks = spcomm.fields_to_ranks[Field.BEST_XHAT]
-        assert len(best_xhat_ranks) == 1
+        best_xhat_ranks = spcomm.fields_to_ranks.get(Field.BEST_XHAT, [])
+        if len(best_xhat_ranks) != 1:
+            raise RuntimeError(
+                "GradRho with eval_at_xhat needs exactly one cylinder that "
+                f"publishes the incumbent (BEST_XHAT), found {len(best_xhat_ranks)}; "
+                "use exactly one xhat spoke (e.g. --xhatshuffle)")
         index = best_xhat_ranks[0]
 
         self.best_xhat_spoke_index = index

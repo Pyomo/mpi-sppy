@@ -118,8 +118,7 @@ def _make_grad_rho(local_scenarios, *, eval_at_xhat=False, xhat_buf=None):
     g = GradRho.__new__(GradRho)
     g.opt = _FakePH(local_scenarios)
     g.eval_at_xhat = eval_at_xhat
-    if xhat_buf is not None:
-        g.best_xhat_buf = xhat_buf
+    g.best_xhat_buf = xhat_buf
     return g
 
 
@@ -343,13 +342,8 @@ def _make_full_grad_rho(local_scenarios, *, alpha=0.5, multiplier=1.0):
     g.eval_at_xhat = False
     g.indep_denom = True
     g._rho_report_state = {}  # zero-rho fallback de-dup state (set in __init__)
-    # value_array() is read to build the xhat arg even when eval_at_xhat is
-    # False; an all-NaN buffer is fine because the xhat-priming branch is
-    # gated and skipped here.
-    nonants_total = sum(
-        len(s._mpisppy_data.nonant_indices) for s in local_scenarios.values()
-    )
-    g.best_xhat_buf = _FakeBuf(np.full(nonants_total, np.nan))
+    # Without eval_at_xhat GradRho registers no BEST_XHAT buffer (#973).
+    g.best_xhat_buf = None
     return g
 
 
@@ -424,6 +418,15 @@ class TestBundledRhoMatchesUnbundledMean(unittest.TestCase):
             root_var_value=self.var_value,
         )
         return {"bundle": bundle}
+
+    def test_eval_at_xhat_without_a_buffer_raises(self):
+        # eval_at_xhat with no BEST_XHAT buffer (register_receive_fields
+        # never ran) must not quietly fall back to the current values (#973).
+        g = _make_full_grad_rho(self._build_unbundled())
+        g.eval_at_xhat = True
+        g._get_grad_exprs()
+        with self.assertRaisesRegex(RuntimeError, "never registered a BEST_XHAT buffer"):
+            g._compute_and_update_rho()
 
     def test_bundle_rho_equals_unbundled_mean(self):
         # Run unbundled.
@@ -707,6 +710,62 @@ class TestMultistageBundleInteriorNodes(unittest.TestCase):
                 got, expected, places=10,
                 msg=f"multistage bundle k={k}: {got=} != {expected=}",
             )
+
+
+class TestEvalAtXhatPerScenarioSlices(unittest.TestCase):
+    """BEST_XHAT holds every local scenario's nonants, each followed by its
+    objective value. Each scenario must read its own slice: on a multistage
+    problem the second-stage nonants differ between scenarios, and GradRho
+    used to give every scenario the first scenario's values."""
+
+    q = {"scen0": [1.0, 2.0], "scen1": [3.0, 5.0]}
+
+    def _build(self, name, node_name):
+        # x at ROOT, y at a second-stage node of this scenario's own;
+        # objective q0*x^2 + q1*y^2, so the gradient is 2*q*value.
+        q0, q1 = self.q[name]
+        m = pyo.ConcreteModel(name=name)
+        m.x = pyo.Var(initialize=-1.0)
+        m.y = pyo.Var(initialize=-2.0)
+        m.obj = pyo.Objective(expr=q0 * m.x ** 2 + q1 * m.y ** 2)
+        sputils.attach_root_node(m, 0, [m.x])
+        m._mpisppy_node_list.append(
+            scenario_tree.ScenarioNode(node_name, 0.5, 2, 0, [m.y], m,
+                                       parent_name="ROOT"))
+        m._mpisppy_probability = 0.5
+        m._mpisppy_model = pyo.Block()  # no W_on / prox_on flags to mask
+        _attach_spbase_metadata(m)
+        return m
+
+    def setUp(self):
+        self.scens = {"scen0": self._build("scen0", "ROOT_0"),
+                      "scen1": self._build("scen1", "ROOT_1")}
+        # [x, y, obj] for scen0, then [x, y, obj] for scen1
+        self.buf = _FakeBuf([7.0, 11.0, 100.0, 7.0, 13.0, 200.0])
+
+    def test_each_scenario_reads_its_own_slice(self):
+        g = _make_grad_rho(self.scens, eval_at_xhat=True, xhat_buf=self.buf)
+        g._get_grad_exprs()
+        xhats = g._xhat_by_scenario()
+        s0, s1 = self.scens["scen0"], self.scens["scen1"]
+        self.assertEqual(list(xhats[s0]), [7.0, 11.0])
+        self.assertEqual(list(xhats[s1]), [7.0, 13.0])
+        grads = g._eval_grad_exprs(s1, xhats[s1])
+        self.assertAlmostEqual(grads[("ROOT", 0)], 2 * 3.0 * 7.0)
+        self.assertAlmostEqual(grads[("ROOT_1", 0)], 2 * 5.0 * 13.0)
+
+    def test_no_incumbent_yet_gives_none(self):
+        g = _make_grad_rho(self.scens, eval_at_xhat=True,
+                           xhat_buf=_FakeBuf([np.nan] * 6))
+        self.assertEqual(set(g._xhat_by_scenario().values()), {None})
+
+    def test_values_are_restored(self):
+        g = _make_grad_rho(self.scens, eval_at_xhat=True, xhat_buf=self.buf)
+        g._get_grad_exprs()
+        xhats = g._xhat_by_scenario()
+        for s in self.scens.values():
+            g._eval_grad_exprs(s, xhats[s])
+            self.assertEqual((s.x.value, s.y.value), (-1.0, -2.0))
 
 
 if __name__ == "__main__":
