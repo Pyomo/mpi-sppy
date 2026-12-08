@@ -1,8 +1,10 @@
 """Shared solver services, certified gaps, and collective runtime reporting."""
+import io
 import math
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,12 +15,18 @@ from mpisppy import MPI
 from mpisppy.cylinders.lshaped_cut_hub import LShapedCutHub
 from mpisppy.cylinders.spcommunicator import SPCommunicator
 from mpisppy.extensions.extension import Extension
-from mpisppy.opt.lshaped_driver import Coordinator
+from mpisppy.opt.lshaped_driver import (
+    Coordinator,
+    ScenarioCertificate,
+    _report_evaluation,
+)
 from mpisppy.spin_the_wheel import WheelSpinner
 from mpisppy.tests.test_lshaped_integration import configuration
 from mpisppy.tests.test_lshaped_stabilization_mpi import scenario
 from mpisppy.utils import cfg_vanilla, sputils
+from mpisppy.utils.lshaped.data import EvaluationStatus
 from mpisppy.utils.lshaped.master import MasterDescriptor, MasterSolverState
+from mpisppy.utils.lshaped.protocol import MasterCandidate
 
 
 class TestSharedGaps(unittest.TestCase):
@@ -107,6 +115,36 @@ class TestMasterSolverServices(unittest.TestCase):
                 self.assertTrue(all(log.stat().st_size for log in logs))
 
 
+class TestEvaluationReporting(unittest.TestCase):
+    def test_reports_only_current_metrics_and_active_worker_durations(self):
+        candidate = MasterCandidate(7, (0.,), (0.,), phase='lp', source='master')
+        diagnostics = {'lp_recourse': dict(candidate_id=7, positive_error=.25,
+                       relative_error=.025, consecutive_rounds=2)}
+        owner = SimpleNamespace(options={'display_progress': True, 'display_timing': True},
+                                lshaped_diagnostics=diagnostics)
+        hub = SimpleNamespace(opt=owner, global_rank=0)
+        results = (ScenarioCertificate('a', 7, EvaluationStatus.OPTIMAL, 1.),
+                   ScenarioCertificate('b', 7, EvaluationStatus.INFEASIBLE, None))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            _report_evaluation(hub, SimpleNamespace(iterations=3), candidate, results, (2, 1), (1., 3.))
+        text = output.getvalue()
+        self.assertIn('infeasible=1, optimal=1', text)
+        self.assertIn('cuts selected: optimality=2, feasibility=1', text)
+        self.assertIn('absolute=0.25, relative=0.025, consecutive acceptable rounds=2', text)
+        self.assertIn('min=1.000, mean=2.000, max=3.000', text)
+        diagnostics['lp_recourse']['candidate_id'] = 6
+        output = io.StringIO()
+        with redirect_stdout(output):
+            _report_evaluation(hub, SimpleNamespace(iterations=3), candidate, (), (0, 0), ())
+        self.assertNotIn('LP recourse error', output.getvalue())
+        self.assertIn('no active recourse ranks', output.getvalue())
+        hub.global_rank = 1
+        with patch('mpisppy.opt.lshaped_driver.global_toc') as report:
+            _report_evaluation(hub, None, candidate, results, None, None)
+        report.assert_not_called()
+
+
 class RuntimeObserver(Extension):
     def __init__(self, opt):
         super().__init__(opt)
@@ -127,7 +165,8 @@ class RuntimeObserver(Extension):
 
 @unittest.skipUnless(MPI.COMM_WORLD.size == 3, 'requires three ranks')
 class TestRuntimeMPI(unittest.TestCase):
-    def run_case(self, solver_name, *, embedded=False, hub_only=False, display_progress=False):
+    def run_case(self, solver_name, *, embedded=False, hub_only=False,
+                 display_progress=False, display_timing=False, lp_max_iter=None):
         comm = MPI.COMM_WORLD
         directory = tempfile.mkdtemp() if comm.rank == 0 else None
         directory = comm.bcast(directory, root=0)
@@ -135,6 +174,7 @@ class TestRuntimeMPI(unittest.TestCase):
         cfg.solver_name = solver_name
         cfg.max_solver_threads = 1 if solver_name.startswith('xpress') else None
         cfg.lshaped_stabilization = not embedded
+        cfg.lshaped_lp_max_iter = lp_max_iter
         cfg.lshaped_master_iter0_mipgap = .1
         cfg.lshaped_master_iterk_mipgap = .02
         cfg.lshaped_subproblem_iter0_mipgap = .03
@@ -142,6 +182,7 @@ class TestRuntimeMPI(unittest.TestCase):
         cfg.solver_log_dir = str(Path(directory) / 'logs')
         cfg.hub_only_solver_logs = hub_only
         cfg.display_progress = display_progress
+        cfg.display_timing = display_timing
         hub = cfg_vanilla.lshaped_hub(cfg, scenario, None, ('a', 'b'),
             root_scenarios=('a',) if embedded else (),
             extensions=None if embedded else RuntimeObserver)
@@ -169,8 +210,9 @@ class TestRuntimeMPI(unittest.TestCase):
             hub.clear_latest_chars()  # Same source-marker reset as screen_trace.
 
         try:
+            output = io.StringIO()
             with patch.object(LShapedCutHub, 'screen_trace', observe_trace), \
-                 patch.object(MasterSolverState, 'solve', observe_solve):
+                 patch.object(MasterSolverState, 'solve', observe_solve), redirect_stdout(output):
                 with patch.object(LShapedCutHub, 'determine_termination', observe_termination):
                     wheel.spin()
             self.assertEqual(wheel.spcomm.result['termination'], 'optimal')
@@ -185,6 +227,9 @@ class TestRuntimeMPI(unittest.TestCase):
                         self.assertEqual(gap, .03 if iteration == 0 else .04)
                     self.assertEqual(len({identity for _, _, identity in observer.solves}), 1)
                 if comm.rank == 0:
+                    self.assertEqual('cuts selected:' in output.getvalue(), display_progress)
+                    self.assertEqual('recourse evaluation seconds' in output.getvalue(), display_timing)
+                    self.assertEqual('cumulative execution time:' in output.getvalue(), display_timing)
                     self.assertEqual(traces[0], 0)
                     self.assertEqual(traces[-1], wheel.spcomm.result['iterations'])
                     self.assertTrue(set(range(wheel.spcomm.result['iterations']+1)) <= set(traces))
@@ -196,6 +241,8 @@ class TestRuntimeMPI(unittest.TestCase):
                             self.assertNotEqual(trace_bounds[index], trace_bounds[index-1])
                 self.assertEqual(termination_checks, list(range(1, wheel.spcomm.result['iterations']+1)))
             else:
+                self.assertEqual('L-shaped main master' in output.getvalue(), display_progress or display_timing)
+                self.assertEqual(': starting' in output.getvalue(), display_progress)
                 self.assertEqual(len({identity for _, _, identity, _ in master_solves}), 1)
                 ordinary = [iteration for iteration, policy, _, auxiliary in master_solves
                             if not policy and not auxiliary]
@@ -214,13 +261,18 @@ class TestRuntimeMPI(unittest.TestCase):
 
     def test_shared_highs_services(self):
         for display_progress in (False, True):
-            with self.subTest(display_progress=display_progress):
-                self.run_case('highs', display_progress=display_progress)
+            for display_timing in (False, True):
+                with self.subTest(display_progress=display_progress, display_timing=display_timing):
+                    self.run_case('highs', display_progress=display_progress, display_timing=display_timing)
 
     def test_shared_xpress_persistent_services(self):
         if not pyo.SolverFactory('xpress_persistent').available(exception_flag=False):
             self.skipTest('Xpress unavailable')
-        self.run_case('xpress_persistent')
+        self.run_case('xpress_persistent', display_progress=True, display_timing=True)
 
     def test_hub_only_logs_exclude_embedded_master_startup(self):
-        self.run_case('highs', embedded=True, hub_only=True)
+        self.run_case('highs', embedded=True, hub_only=True,
+                      display_progress=True, display_timing=True)
+
+    def test_reporting_with_skipped_lp_phase(self):
+        self.run_case('highs', lp_max_iter=0, display_progress=True, display_timing=True)

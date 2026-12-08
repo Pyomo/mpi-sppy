@@ -8,6 +8,8 @@
 ###############################################################################
 """Distributed evaluation endpoint, separate from the legacy LShapedHub."""
 
+import time
+
 from mpisppy import global_toc
 from mpisppy.cylinders.hub import Hub
 from mpisppy.cylinders.lshaped_transport import (
@@ -63,3 +65,6 @@ class LShapedCutHub(EvaluationHubProtocol, Hub):
             self.print_init = True
             global_toc('Statistics at termination', True)
             self.screen_trace()
+            if self.opt.options.get('display_timing', False):
+                global_toc(f'L-shaped cumulative execution time: '
+                           f'{time.perf_counter()-self.opt.start_time:.3f}s', True)

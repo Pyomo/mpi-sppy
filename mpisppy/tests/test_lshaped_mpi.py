@@ -167,7 +167,7 @@ class TestSynchronousLShaped(unittest.TestCase):
 
     def test_timing_with_neighborhood_master(self):
         result = solve_lshaped(NAMES, scenario,
-            self.options(display_timing=True, neighborhood_master=True,
+            self.options(display_timing=True, display_progress=True, neighborhood_master=True,
                          stabilization_initial_reference='xbar',
                          stabilization_initial_reference_weight=0.))
         ef = sputils.create_EF(NAMES, scenario)

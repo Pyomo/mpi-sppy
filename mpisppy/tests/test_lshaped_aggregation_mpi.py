@@ -334,6 +334,7 @@ class TestFixedAggregationMPI(unittest.TestCase):
         with patch.object(EvaluationHubProtocol, 'submit_evaluations', publish):
             result = solve_lshaped(names, farmer.scenario_creator,
                 self.options(cut_aggregation='groups', cut_groups=groups,
+                             display_progress=True, display_timing=True,
                              aggregation_batch_size=1, max_cuts_per_scenario=2,
                              cut_age_limit=1, stabilization_initial_reference='xbar',
                              stabilization_initial_reference_weight=0.),

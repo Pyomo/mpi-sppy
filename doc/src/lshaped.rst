@@ -670,6 +670,21 @@ neighborhoods default to ``keepbasis=0``; explicit solver options override it.
 Startup is iteration zero. Normal master rounds advance the solver-option
 schedule; extra incumbent evaluations do not. The standard hub bounds and gap
 table is always printed, independently of ``--display-progress``.
+``--display-progress`` adds master-solve and recourse-evaluation start messages,
+master solve outcomes, and a compact evaluation summary with phase, source,
+scenario outcomes, and selected optimality/feasibility cut counts. A current
+raw LP evaluation also reports its recourse underestimation and consecutive
+acceptable rounds when the LP recourse stopping criterion is enabled.
+
+``--display-timing`` reports startup/setup and cumulative elapsed time, master
+solve durations, and minimum/mean/maximum recourse evaluation time across
+evaluator ranks with scenarios. Each rank's evaluation time includes all of its
+local scenario evaluations, including any feasibility solves and cut generation;
+it is not an individual scenario's solver time. Empty ranks are excluded from
+these statistics. Master and evaluator work can overlap, so these durations
+should not be added to estimate elapsed time. Reporting uses scalar statistics
+on the existing collectives and does not add synchronization.
+
 ``--max-stalled-iters`` counts normal master rounds.
 Relative-gap termination uses mpi-sppy's standard denominator,
 ``max(1e-10, abs(inner_bound), abs(outer_bound))``. The global time limit

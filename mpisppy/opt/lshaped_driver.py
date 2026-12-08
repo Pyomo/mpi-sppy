@@ -10,7 +10,7 @@
 
 import math
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -18,7 +18,7 @@ import pyomo.environ as pyo
 from pyomo.core.base.componentuid import ComponentUID
 from pyomo.repn.standard_repn import generate_standard_repn
 
-from mpisppy import MPI
+from mpisppy import MPI, global_toc
 from mpisppy.cylinders.spwindow import Field
 from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.admission import retain_anchor
@@ -194,9 +194,23 @@ def solve_master(owner):
             owner.validation_cache.add_cut(cut)
     state = owner.prepare_solver()
     validation = owner.validation_cache
+    progress = owner.options.get('display_progress', False)
+    timing = owner.options.get('display_timing', False)
+    if progress or timing:
+        index = getattr(owner, '_lshaped_master_index', 0)
+        role = f'neighborhood master {index}' if index else 'main master'
+        phase = 'LP' if getattr(state, 'lp_phase', False) or not state.has_integers else 'MIP'
+        label = f'L-shaped {role} {phase} solve {state.iteration}'
+        if progress:
+            global_toc(f'{label}: starting', True)
+    started = time.perf_counter() if timing else None
     result = state.solve(load_solutions=False)
+    seconds = time.perf_counter() - started if timing else None
     has_primal = not not_good_enough_results(result)
     condition = result.solver.termination_condition if result is not None else None
+    if progress or timing:
+        duration = f'; {seconds:.3f}s' if timing else ''
+        global_toc(f'{label}: {condition}; usable primal={has_primal}{duration}', True)
     if result is not None and pyo.check_optimal_termination(result):
         termination = "optimal"
     elif condition == pyo.TerminationCondition.infeasible:
@@ -892,9 +906,37 @@ class ScenarioCertificate:
     objective: float | None
 
 
+def _report_evaluation(hub, coordinator, candidate, results, cut_counts, worker_times):
+    """Report existing certificates and scalar statistics on the hub leader."""
+    if hub.global_rank != 0:
+        return
+    owner = hub.opt
+    label = (f'L-shaped evaluation {candidate.candidate_id} '
+             f'({candidate.phase}, {candidate.source}, round {coordinator.iterations})')
+    if owner.options.get('display_progress', False):
+        counts = Counter(result.status.value for result in results)
+        outcomes = ', '.join(f'{status}={count}' for status, count in sorted(counts.items()))
+        global_toc(f'{label}: {outcomes or "no decomposed scenarios"}; '
+                   f'cuts selected: optimality={cut_counts[0]}, feasibility={cut_counts[1]}', True)
+        recourse = owner.lshaped_diagnostics.get('lp_recourse', {})
+        if recourse.get('candidate_id') == candidate.candidate_id and recourse.get('positive_error') is not None:
+            global_toc(f'L-shaped LP recourse error: absolute={recourse["positive_error"]:.6g}, '
+                       f'relative={recourse["relative_error"]:.6g}, '
+                       f'consecutive acceptable rounds={recourse["consecutive_rounds"]}', True)
+    if owner.options.get('display_timing', False):
+        if worker_times:
+            global_toc(f'{label}: recourse evaluation seconds across {len(worker_times)} active ranks: '
+                       f'min={min(worker_times):.3f}, mean={sum(worker_times)/len(worker_times):.3f}, '
+                       f'max={max(worker_times):.3f}', True)
+        else:
+            global_toc(f'{label}: no active recourse ranks', True)
+
+
 def hub_driver(hub):
     owner = hub.opt
     coordinator = Coordinator(owner)
+    progress = owner.options.get('display_progress', False)
+    timing = owner.options.get('display_timing', False)
     # No group work unless an auxiliary requests feedback-selected widening.
     group_feedback = getattr(owner, '_lshaped_group_feedback_collector', None)
     if group_feedback is None:
@@ -930,6 +972,8 @@ def hub_driver(hub):
     _publish_bounds(hub, coordinator)
     if hub.global_rank == 0:
         hub.screen_trace()
+        if timing:
+            global_toc(f'L-shaped startup and wheel setup: {time.perf_counter()-owner.start_time:.3f}s', True)
 
     def recipient(index):
         if len(channels) > 1:
@@ -1009,12 +1053,25 @@ def hub_driver(hub):
                 advance_pool_iteration(owner, owner._lshaped_iteration)
             if getattr(owner, 'extensions', None) is not None:
                 owner.extobject.pre_solve_loop()
+            if progress and hub.global_rank == 0:
+                global_toc(f'L-shaped evaluation {candidate.candidate_id} '
+                           f'({candidate.phase}, {candidate.source}): starting recourse evaluation', True)
+            started = time.perf_counter() if timing else None
             local_results = owner.evaluate_local(candidate, save_solution=False)
+            seconds = time.perf_counter() - started if timing else None
             if getattr(owner, 'extensions', None) is not None:
                 owner.extobject.post_solve_loop()
             certificates = tuple(ScenarioCertificate(r.scenario_id, r.candidate_id, r.status, r.objective)
                                  for r in local_results)
-            results = tuple(r for group in hub.cylinder_comm.allgather(certificates) for r in group)
+            if timing:
+                # Piggyback elapsed durations on the existing certificate
+                # exchange; no additional collective or per-scenario records.
+                reports = hub.cylinder_comm.allgather((certificates, seconds))
+                results = tuple(r for group, _ in reports for r in group)
+                worker_times = tuple(seconds for group, seconds in reports if group)
+            else:
+                results = tuple(r for group in hub.cylinder_comm.allgather(certificates) for r in group)
+                worker_times = None
             coordinator.certify(candidate, results)
             if (average is not None and candidate.reference_eligible
                     and all(r.status.value == 'optimal' for r in results)):
@@ -1050,15 +1107,26 @@ def hub_driver(hub):
             # separation (including pooled cuts at the raw screening point).
             local_separation = 2 if any(not cut.eta_coefficients for cut in selected_cuts) else int(bool(selected_cuts))
             alpha_feedback = None
-            if owner.options.get('stabilization_adaptive_alpha', DEFAULTS['stabilization_adaptive_alpha']) and stabilized_candidate(candidate):
+            adaptive = (owner.options.get('stabilization_adaptive_alpha', DEFAULTS['stabilization_adaptive_alpha'])
+                        and stabilized_candidate(candidate))
+            cut_counts = None
+            if adaptive or progress:
                 # Same collective as ordinary separation, with three extra scalar
-                # lanes. Scenario owners do the coefficient work in parallel.
-                local = np.array((local_separation == 2, local_separation != 0,
-                                  *owner._alpha_cut_feedback), dtype='d')
+                # feedback lanes when adaptive, plus optional reporting counts.
+                lanes = [local_separation == 2, local_separation != 0]
+                if adaptive:
+                    lanes.extend(owner._alpha_cut_feedback)
+                if progress:
+                    feasibility = sum(not cut.eta_coefficients for cut in selected_cuts)
+                    lanes.extend((len(selected_cuts)-feasibility, feasibility))
+                local = np.array(lanes, dtype='d')
                 total = np.empty_like(local)
                 hub.cylinder_comm.Allreduce(local, total, op=MPI.SUM)
                 separation = 2 if total[0] else int(total[1] > 0)
-                alpha_feedback = total[2:].tolist()
+                if adaptive:
+                    alpha_feedback = total[2:5].tolist()
+                if progress:
+                    cut_counts = tuple(int(count) for count in total[-2:])
             else:
                 separation = hub.cylinder_comm.allreduce(local_separation, op=MPI.MAX)
             has_rows = bool(separation)
@@ -1078,6 +1146,8 @@ def hub_driver(hub):
                     coordinator.termination = 'optimal' if coordinator.gap_met() else 'stalled'
             if getattr(owner, 'extensions', None) is not None:
                 owner.extobject.sync_with_spokes()
+            if progress or timing:
+                _report_evaluation(hub, coordinator, candidate, results, cut_counts, worker_times)
             # Incumbent-only evaluations can occur many times between main
             # rounds. Report those only when a certified bound has improved.
             if (hub.global_rank == 0
