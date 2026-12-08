@@ -516,6 +516,14 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
                 master_owns_first_stage_constraints=options['master_owns_first_stage_constraints'])
         return metadata
     local_metadata = create_local()
+    # A nonembedded master otherwise has no construction work here. Build its
+    # inference scenario alongside the evaluators, keeping it out of recourse
+    # ownership and startup bound calculations.
+    master_input = {}
+    if rank == count-1 and not embedded and master_creator is None:
+        model = scenario_creator(names[0], **kwargs)
+        scenario_metadata(model, len(names))
+        master_input[names[0]] = model
     # Share one coordinate schema, not an O(scenarios * coordinates) manifest
     # on every rank. Validate each scenario on its owner before compact gather.
     reference_rank = comm.allreduce(rank if names[0] in local_metadata else -1, op=MPI.MAX)
@@ -569,6 +577,8 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
     initial_incumbent = load_import()
 
     def master_scenario(name):
+        if name in master_input:
+            return master_input.pop(name)
         if name not in cache:
             cache[name] = scenario_creator(name, **kwargs)
             scenario_metadata(cache[name], len(names))
@@ -616,11 +626,12 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
             owner.identity = fingerprint(context, run_id)
     original_time_limit = options.get("time_limit")
     def build_startup_master(current_context):
-        # Build once on the master rank. Use a fresh scenario for inference:
-        # adding it to the startup ownership cache would duplicate recourse.
+        # Embedded scenarios still participate in startup; inference needs
+        # separate models so it cannot mutate those owned scenarios.
         from mpisppy.opt.lshaped_driver import MasterValidationCache
         temporary = LShapedMasterModel(names, current_context, run_id,
-            scenario_creator=scenario_creator, scenario_creator_kwargs=kwargs,
+            scenario_creator=scenario_creator if embedded else master_scenario,
+            scenario_creator_kwargs=kwargs if embedded else None,
             master_creator=master_creator, master_creator_kwargs=master_creator_kwargs,
             options=options, mpicomm=MPI.COMM_SELF)
         descriptor = temporary.prepare()
@@ -727,11 +738,21 @@ def _materialize_neighborhood_cylinders(names, scenario_creator, options, scenar
         raise ValueError('L-shaped neighborhood configuration must agree across ranks')
     active = rank <= main_rank
     preparation_comm = comm.Split(0 if active else MPI.UNDEFINED, rank)
+    representative_cache = {}
+    if not active and master_creator is None:
+        # Auxiliary ranks can construct their scenarios while the other ranks
+        # prepare and solve startup LPs. Grouping and bounds arrive afterward.
+        model = scenario_creator(names[0], **(scenario_kwargs or {}))
+        scenario_metadata(model, len(names))
+        representative_cache[names[0]] = model
     prepared = (_materialize_lshaped_cylinders(
         names, scenario_creator, dict(options, neighborhood_master=False,
             max_cuts_per_scenario=options.get('max_cuts_per_scenario', 2)), scenario_kwargs,
         embedded, master_creator, master_kwargs, preparation_comm, run_id,
         incumbent_source, extensions, extension_kwargs, scenario_denouement) if active else None)
+    # Join construction before sampling remaining budgets, so a slow auxiliary
+    # cannot receive a stale budget and extend its deadline.
+    masters_comm = comm.Split(0 if rank >= main_rank else MPI.UNDEFINED, rank)
     metadata = None
     if rank == main_rank:
         args = prepared[1][0]['opt_kwargs']
@@ -749,7 +770,6 @@ def _materialize_neighborhood_cylinders(names, scenario_creator, options, scenar
     now = time.monotonic()
     for key, remaining in remaining_times.items():
         common['options'][key] = now+remaining
-    masters_comm = comm.Split(0 if rank >= main_rank else MPI.UNDEFINED, rank)
     def transfer_bootstrap():
         if rank < main_rank:
             return ()
@@ -783,6 +803,8 @@ def _materialize_neighborhood_cylinders(names, scenario_creator, options, scenar
         spokes = [dict(spoke_class=LShapedMasterSpoke, opt_class=LShapedMasterModel,
             opt_kwargs=dict(common), spoke_kwargs={'options': transport}, rank_count=1)]
     def representative(name):
+        if name in representative_cache:
+            return representative_cache.pop(name)
         model = scenario_creator(name, **(scenario_kwargs or {}))
         scenario_metadata(model, len(names))
         return model

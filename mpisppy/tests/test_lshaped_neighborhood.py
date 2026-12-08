@@ -949,6 +949,55 @@ class TestRelaxationNeighborhood(unittest.TestCase):
 
 @unittest.skipUnless(MPI.COMM_WORLD.size in (3, 4), 'requires three or four ranks')
 class TestNeighborhoodMPI(unittest.TestCase):
+    def test_inferred_models_are_constructed_before_startup_waits(self):
+        from mpisppy.utils.lshaped import prepare, startup
+
+        comm = MPI.COMM_WORLD
+        materialize = prepare._materialize_neighborhood_cylinders
+        initialize = startup.initialize
+        for heuristics in range(min(2, comm.size-2)+1):
+            with self.subTest(neighborhoods=heuristics):
+                events, creations = [], []
+
+                class ObservedComm:
+                    def __getattr__(self, name):
+                        return getattr(comm, name)
+
+                    def bcast(self, *args, **kwargs):
+                        events.append('startup metadata')
+                        return comm.bcast(*args, **kwargs)
+
+                def observed_materialize(*args, **kwargs):
+                    args = list(args)
+                    args[7] = ObservedComm()
+                    return materialize(*args, **kwargs)
+
+                def observed_initialize(*args, **kwargs):
+                    events.append('startup solves')
+                    return initialize(*args, **kwargs)
+
+                def create(name):
+                    creations.append((name, tuple(events)))
+                    return scenario(name)
+
+                with patch.object(prepare, '_materialize_neighborhood_cylinders', observed_materialize), \
+                     patch.object(startup, 'initialize', observed_initialize):
+                    result = solve_lshaped(('low', 'high'), create,
+                        dict(root_solver='highs', sp_solver='highs',
+                             neighborhood_master=bool(heuristics),
+                             neighborhood_master_count=max(1, heuristics),
+                             cut_group_threshold=0., cut_group_max_count=1,
+                             synchronous_stabilization=False, presolve=True,
+                             lp_max_iter=2, max_iter=30, abs_gap=1e-7, rel_gap=0.))
+                self.assertEqual(result.termination, 'optimal')
+                self.assertAlmostEqual(result.inner_bound, 6.25)
+                self.assertAlmostEqual(result.outer_bound, 6.25)
+                self.assertEqual(result.local_diagnostics['solution_grouping']['group_count'], 1)
+                # Every inferred master consumes its early model exactly once,
+                # even though grouping and presolve complete after construction.
+                if comm.rank >= comm.size-heuristics-1:
+                    self.assertEqual(creations, [('low', ())])
+
     def test_decayed_average_grouped_over_mpi(self):
         result = self.run_case(aggregation='single',
             stabilization_reference='feasible_average', stabilization_average_half_life=2.,
