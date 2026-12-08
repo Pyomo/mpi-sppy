@@ -1418,6 +1418,9 @@ _SOLVER_OPTION_TRANSLATIONS = {
         "cbc": "threads",
         # GLPK does not support threads.
         "glpk": None,
+        # Ipopt has no threads option; its threading comes from the linear
+        # solver's BLAS, not from a keyword.
+        "ipopt": None,
     },
     "time_limit": {
         # seconds; HiGHS's native name is time_limit, so it passes through.

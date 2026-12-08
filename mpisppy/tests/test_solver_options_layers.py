@@ -478,6 +478,17 @@ class TestTranslateSolverOptions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self._t({"threads": 8, "logfile": "x.log"}, name)
 
+    def test_ipopt_threads_raises(self):
+        # Ipopt rejects unknown keywords, so a pass-through "threads"
+        # would fail the first solve with "Unknown keyword" (#840).
+        for name in ("ipopt", "ipopt_v2", "appsi_ipopt", "cyipopt"):
+            with self.assertRaisesRegex(ValueError, "'threads'"):
+                self._t({"threads": 8}, name)
+
+    def test_ipopt_other_options_pass_through(self):
+        opts = {"max_iter": 100, "tol": 1e-8}
+        self.assertEqual(self._t(opts, "ipopt"), opts)
+
     def test_gurobi_renames_threads(self):
         for name in ("gurobi", "gurobi_persistent", "appsi_gurobi", "gurobi_direct"):
             self.assertEqual(
