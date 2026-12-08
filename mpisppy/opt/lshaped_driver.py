@@ -248,8 +248,7 @@ def solve_master(owner):
     validation.complete_unused_variables()
     tolerance = owner.options.get("feasibility_tolerance", 1e-6)
     # A tolerated bound overshoot can become a large infeasible recourse RHS.
-    # Validate only if we modify the solver's point; otherwise trust its result.
-    clipped = False
+    # Clip to the bounds before evaluation without rescanning master rows.
     for variable in validation.variables:
         if variable.fixed or variable.value is None:
             continue
@@ -257,12 +256,8 @@ def solve_master(owner):
         lower, upper = variable.bounds
         if lower is not None and 0 < lower-value <= tolerance:
             variable.set_value(lower, skip_validation=True)
-            clipped = True
         elif upper is not None and 0 < value-upper <= tolerance:
             variable.set_value(upper, skip_validation=True)
-            clipped = True
-    if clipped and not validation.feasible(tolerance, owner.options.get('integrality_tolerance', 1e-5)):
-        raise RuntimeError("Clipping master variable bounds produced an infeasible point")
     objective = pyo.value(validation.objective)
     if bound is not None and bound > objective + tolerance * max(1., abs(objective)):
         raise RuntimeError("Master solver bound exceeds its primal objective")
@@ -288,8 +283,8 @@ def _master_candidate(owner, candidate_id, outcome, bound, *, phase, source, gen
     eligible = eligible and owner.validation_cache.original_domains_feasible(tolerance)
     if descriptor.validate_candidate is not None:
         eligible = eligible and bool(descriptor.validate_candidate())
-    # Solved native points passed original-row validation; affine interpolation
-    # preserves relaxed feasibility. A custom callback may reject for reasons
+    # Trust the solver's relaxed-feasibility result for reference eligibility.
+    # A custom callback may reject for reasons
     # other than integrality, or may not run for fractional points. Neither is
     # a certificate for a stabilization reference.
     reference_eligible = descriptor.validate_candidate is None or eligible

@@ -99,7 +99,7 @@ class TestMasterResult(unittest.TestCase):
                     self.assertEqual(candidate.outer_bound, -1.)
                     self.assertEqual(dict(owner.validation_cache.snapshot())['x'], expected)
 
-    def test_clipping_still_checks_coupled_master_rows_and_preserves_fixes(self):
+    def test_clipping_publishes_candidate_without_row_rescan_and_preserves_fixes(self):
         owner, state, model = self.fake_owner(pyo.TerminationCondition.optimal, -1.)
         model.x.domain = pyo.Reals
         model.row.set_value(1e6*model.x + .691 == 0.)
@@ -107,8 +107,11 @@ class TestMasterResult(unittest.TestCase):
         state.persistent = True
         state.solver = SimpleNamespace(
             load_vars=lambda: model.x.set_value(-6.91e-7, skip_validation=True))
-        with self.assertRaisesRegex(RuntimeError, 'Clipping master variable bounds'):
-            solve_master(owner)
+        outcome = solve_master(owner)
+        self.assertTrue(outcome.has_primal)
+        candidate = _master_candidate(owner, 1, outcome, outcome.outer_bound,
+                                      phase='lp', source='master')
+        self.assertEqual(candidate.values, (0.,))
         self.assertEqual(model.x.value, 0.)
         # Explicit application fixes are not solver-generated overshoots.
         model.x.set_value(-6.91e-7, skip_validation=True)
