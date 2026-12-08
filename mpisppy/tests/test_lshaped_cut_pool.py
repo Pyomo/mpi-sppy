@@ -283,6 +283,7 @@ class TestScenarioCutPool(unittest.TestCase):
             references.extend((weakref.ref(results[0].cut), weakref.ref(selected_cuts[0])))
             LShapedEvaluatorModel.mark_cuts_delivered(owner, selected_cuts)
         hub = SimpleNamespace(opt=owner, cylinder_comm=MPI.COMM_SELF,
+            global_rank=0, screen_trace=lambda: None, outgoing_idle=lambda: True,
             endpoint=SimpleNamespace(senders={Field.LSHAPED_CONTROL: SimpleNamespace(busy=False)}),
             receive_candidate=receive_candidate,
             _on_leader=lambda action: action(), submit_evaluations=submit,

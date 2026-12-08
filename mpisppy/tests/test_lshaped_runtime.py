@@ -127,7 +127,7 @@ class RuntimeObserver(Extension):
 
 @unittest.skipUnless(MPI.COMM_WORLD.size == 3, 'requires three ranks')
 class TestRuntimeMPI(unittest.TestCase):
-    def run_case(self, solver_name, *, embedded=False, hub_only=False):
+    def run_case(self, solver_name, *, embedded=False, hub_only=False, display_progress=False):
         comm = MPI.COMM_WORLD
         directory = tempfile.mkdtemp() if comm.rank == 0 else None
         directory = comm.bcast(directory, root=0)
@@ -141,7 +141,7 @@ class TestRuntimeMPI(unittest.TestCase):
         cfg.lshaped_subproblem_iterk_mipgap = .04
         cfg.solver_log_dir = str(Path(directory) / 'logs')
         cfg.hub_only_solver_logs = hub_only
-        cfg.display_progress = True
+        cfg.display_progress = display_progress
         hub = cfg_vanilla.lshaped_hub(cfg, scenario, None, ('a', 'b'),
             root_scenarios=('a',) if embedded else (),
             extensions=None if embedded else RuntimeObserver)
@@ -185,9 +185,11 @@ class TestRuntimeMPI(unittest.TestCase):
                         self.assertEqual(gap, .03 if iteration == 0 else .04)
                     self.assertEqual(len({identity for _, _, identity in observer.solves}), 1)
                 if comm.rank == 0:
+                    self.assertEqual(traces[0], 0)
                     self.assertEqual(traces[-1], wheel.spcomm.result['iterations'])
-                    self.assertLessEqual(len(traces), len(owner._evaluation_ids) + 1)
-                    # Final reporting always prints. Other repeated iteration
+                    self.assertTrue(set(range(wheel.spcomm.result['iterations']+1)) <= set(traces))
+                    self.assertLessEqual(len(traces), len(owner._evaluation_ids) + 2)
+                    # Initial and final reporting always print. Other repeated iteration
                     # numbers require an improved primal or dual bound.
                     for index in range(1, len(traces)-1):
                         if traces[index] == traces[index-1]:
@@ -211,7 +213,9 @@ class TestRuntimeMPI(unittest.TestCase):
                 shutil.rmtree(directory)
 
     def test_shared_highs_services(self):
-        self.run_case('highs')
+        for display_progress in (False, True):
+            with self.subTest(display_progress=display_progress):
+                self.run_case('highs', display_progress=display_progress)
 
     def test_shared_xpress_persistent_services(self):
         if not pyo.SolverFactory('xpress_persistent').available(exception_flag=False):

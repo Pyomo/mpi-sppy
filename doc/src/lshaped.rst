@@ -668,8 +668,9 @@ neighborhoods default to ``keepbasis=0``; explicit solver options override it.
 ``--hub-only-solver-logs`` excludes solves on the master rank.
 
 Startup is iteration zero. Normal master rounds advance the solver-option
-schedule; extra incumbent evaluations do not. ``--display-progress`` uses the
-standard hub trace, and ``--max-stalled-iters`` counts normal master rounds.
+schedule; extra incumbent evaluations do not. The standard hub bounds and gap
+table is always printed, independently of ``--display-progress``.
+``--max-stalled-iters`` counts normal master rounds.
 Relative-gap termination uses mpi-sppy's standard denominator,
 ``max(1e-10, abs(inner_bound), abs(outer_bound))``. The global time limit
 includes startup and finishes the current blocking solve before stopping.

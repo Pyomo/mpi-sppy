@@ -8,6 +8,7 @@
 ###############################################################################
 """Distributed evaluation endpoint, separate from the legacy LShapedHub."""
 
+from mpisppy import global_toc
 from mpisppy.cylinders.hub import Hub
 from mpisppy.cylinders.lshaped_transport import (
     HEURISTIC_FIELD_MAPS,
@@ -58,5 +59,7 @@ class LShapedCutHub(EvaluationHubProtocol, Hub):
     def hub_finalize(self):
         if self.opt.extensions is not None:
             self.opt.extobject.post_everything()
-        if self.opt.options.get('display_progress', False) and self.global_rank == 0:
+        if self.global_rank == 0:
+            self.print_init = True
+            global_toc('Statistics at termination', True)
             self.screen_trace()

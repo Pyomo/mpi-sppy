@@ -927,6 +927,10 @@ def hub_driver(hub):
     if owner.options.get('max_iter', DEFAULTS['max_iter']) == 0:
         coordinator.termination = 'iteration_limit'
 
+    _publish_bounds(hub, coordinator)
+    if hub.global_rank == 0:
+        hub.screen_trace()
+
     def recipient(index):
         if len(channels) > 1:
             owner.select_recipient(index)
@@ -1076,7 +1080,7 @@ def hub_driver(hub):
                 owner.extobject.sync_with_spokes()
             # Incumbent-only evaluations can occur many times between main
             # rounds. Report those only when a certified bound has improved.
-            if (owner.options.get('display_progress', False) and hub.global_rank == 0
+            if (hub.global_rank == 0
                     and (candidate.phase != 'incumbent'
                          or hub.latest_ib_char is not None or hub.latest_ob_char is not None)):
                 hub.screen_trace()
