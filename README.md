@@ -59,7 +59,7 @@ Here are two methods that seem to work well for installation, at least when cons
 2. If you already have an existing version of MPI, it may be better compile mpi4py against it.
    This can be done by installing mpi4py though pip.
    ```
-   pip install mpi4py
+   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
    ```
 3. It is also possible to automate mpi4py installation through pip as an optional dependency when
    installing mpi-sppy from pip or from source by adding the `[mpi]` extras flag.
@@ -70,13 +70,35 @@ Here are two methods that seem to work well for installation, at least when cons
    If you plan to run the tests or contribute, use `pip install -e ".[mpi,dev]"`
    instead to also get every optional feature package plus the test,
    documentation, and linting tools (the docs describe all of the extras).
+4. For multi-node runs from a checkout on Linux or macOS, build mpi4py and the
+   native MPI progress worker with the same MPI compiler in your virtualenv:
+   ```shell
+   python -m pip install "setuptools>=68" wheel
+   CC=mpicc python -m pip install --verbose --force-reinstall --no-binary=mpi4py mpi4py
+   CC=mpicc python -m pip install --no-build-isolation -e ".[mpi]"
+   ```
 
-To test your installation, give this command (once mpi-sppy is installed
-it works from any directory):
+When the MPI compiler probe succeeds, the extension is installed in that
+virtualenv, even when several virtualenvs share the same checkout. MPI installs
+remain usable without the extension for single-node wheels, including on Windows.
+Multi-node wheels require either the mpi-sppy progress worker or MVAPICH native
+async progress from a version newer than 2.3.7 on every rank. Setting
+`MPISPPY_MPI_PROGRESS_THREAD=1` requires the worker and fails at startup if it
+is missing, unless native async progress from MVAPICH newer than 2.3.7 is enabled with
+`MVAPICH_ASYNC_PROGRESS=1`. See
+[MPI installation](doc/src/install_mpi.rst) for the full commands.
+
+To check the MPI runtime without importing mpi-sppy by default, run this
+command (once mpi-sppy is installed it works from any directory):
 
 ```
-mpirun -n 2 mpi-sppy-one-sided-test
+mpirun -n 2 python -m mpi4py -m mpi_one_sided_test
 ```
+
+With `MPISPPY_MPI_PROGRESS_THREAD` unset or set to `0`, this checks the MPI
+runtime's passive-target RMA progress. Set it to `1` to run the same test with
+mpi-sppy's progress worker active while the target is idle. The worker can
+make the test pass even when the native runtime check fails.
 
 If you don't see any error messages, you might have an MPI
 installation that will work. Note that even if there is
@@ -175,4 +197,3 @@ regardless of how you install. If you are an
 existing user, you should consider the disruption before updating to
 the latest mpi-sppy. The documentation on readthedocs
 probably refers to the newest version.
-
