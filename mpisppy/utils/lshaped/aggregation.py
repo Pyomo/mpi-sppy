@@ -140,14 +140,6 @@ class FixedAggregation:
         self._group_for_id = {}
         self._local_sources = {}
         self._pending_groups = ()
-        self._metadata_comm = None
-        self._destinations = ()
-
-    def close(self):
-        """Collectively release the runtime metadata communicator, if created."""
-        if self._metadata_comm is not None:
-            self._metadata_comm.Free()
-            self._metadata_comm = None
 
     def _metadata(self, selection):
         if set(selection.optimality) != set(self.pools):
@@ -210,15 +202,9 @@ class FixedAggregation:
                 owner = self._owners[self._scenario_group[scenario]]
                 history = tuple(self.pools[scenario].aggregation_history) if not self._initialized else ()
                 outgoing.setdefault(owner, {})[scenario] = rows, history
-            if self._metadata_comm is None:
-                # Scenario placement and group ownership are fixed. One graph
-                # connects contributors to owners, including self edges; MPI
-                # discovers the incoming neighbors once for reuse each round.
-                self._metadata_comm = comm.Create_dist_graph(
-                    [self._rank], [len(outgoing)], list(outgoing), reorder=False)
-                _, self._destinations, _ = self._metadata_comm.Get_dist_neighbors()
-            incoming = self._metadata_comm.neighbor_alltoall(
-                [outgoing[owner] for owner in self._destinations])
+            # Reuse the evaluator communicator. Only group owners receive
+            # contributor metadata; other destinations get an empty packet.
+            incoming = comm.alltoall([outgoing.get(rank, {}) for rank in range(comm.Get_size())])
             gathered = []
             for packet in incoming:
                 gathered.append({scenario: rows for scenario, (rows, _) in packet.items()})

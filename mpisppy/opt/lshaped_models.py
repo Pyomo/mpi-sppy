@@ -585,9 +585,6 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
             raise RuntimeError('No certified L-shaped incumbent is available')
 
     def finalize_solution(self):
-        for aggregation in getattr(self, '_recipient_aggregations', {0: self.aggregation}).values():
-            if aggregation is not None:
-                aggregation.close()
         if not self.load_best_solution():
             return
         from mpisppy.utils.lshaped.solution import restore_application_model

@@ -58,15 +58,6 @@ class TestCertifiedCache(unittest.TestCase):
         owner.update_best_solution_if_improving(7.)
         self.assertTrue(owner.load_best_solution())
 
-    def test_finalization_closes_all_recipient_aggregations_without_incumbent(self):
-        owner = self.owner(empty=True)
-        closed = []
-        owner._recipient_aggregations = {
-            index: SimpleNamespace(close=lambda i=index: closed.append(i))
-            for index in range(3)}
-        owner.aggregation = owner._recipient_aggregations[1]
-        owner.finalize_solution()
-        self.assertEqual(closed, [0, 1, 2])
 
     def test_nested_objective_restores_exact_component(self):
         from mpisppy.utils.lshaped.solution import (

@@ -225,7 +225,6 @@ class TestFixedAggregationMPI(unittest.TestCase):
 
         comm = ObservedComm()
         state = FixedAggregation(ctx, pools, batch_size=8)
-        self.addCleanup(state.close)
         rows = state.combine(candidate, selection, comm)
         expected_groups = {group for i, (group, _) in enumerate(groups)
                            if (i//8) % world.size == world.rank}
@@ -254,7 +253,6 @@ class TestFixedAggregationMPI(unittest.TestCase):
         # Reconstruct owner-local knowledge from constituent histories. The
         # empty owner cannot recover its aggregates from local pools alone.
         restored = FixedAggregation(ctx, pools, batch_size=8)
-        self.addCleanup(restored.close)
         self.assertEqual(restored.combine(candidate, selection, comm), ())
         self.assertEqual(restored._known, local_ids)
         self.assertEqual(len(comm.reductions), 13)
@@ -274,9 +272,17 @@ class TestFixedAggregationMPI(unittest.TestCase):
         class Comm:
             def __getattr__(self, name):
                 return getattr(world, name)
-            def alltoall(self, *args, **kwargs):
-                raise AssertionError('Dense metadata exchange')
+            def Create_dist_graph(self, *args, **kwargs):
+                raise AssertionError('Runtime graph creation')
+            def Create_dist_graph_adjacent(self, *args, **kwargs):
+                raise AssertionError('Runtime graph creation')
+            def alltoall(self, outgoing):
+                expected = {0 if name == 'a' else 1 for name in names}
+                self_test.assertEqual({rank for rank, packet in enumerate(outgoing) if packet}, expected)
+                self_test.assertEqual(sum(len(packet) for packet in outgoing), len(names))
+                return world.alltoall(outgoing)
 
+        self_test = self
         # Self edges, remote edges, and an owner without local scenarios.
         # Rank two is isolated in each layout, but participates in reductions.
         for layout in ((('a',), ('b',), ()), (('b',), ('a',), ()), (('a', 'b'), (), ())):
@@ -288,33 +294,23 @@ class TestFixedAggregationMPI(unittest.TestCase):
                 selection = AggregationSelection((), {name: (name,) for name in names})
                 candidate = MasterCandidate(1, (0., 0.), (0., 0.))
                 state = FixedAggregation(ctx, pools, batch_size=1)
-                self.addCleanup(state.close)
                 rows = state.combine(candidate, selection, Comm())
                 self.assertEqual([row.aggregation_group for row in rows],
                                  [f'g{world.rank}'] if world.rank < 2 else [])
                 self.assertTrue(all(row.constant == 1. for row in rows))
-                graph = state._metadata_comm
-                sources, destinations, _ = graph.Get_dist_neighbors()
-                self.assertEqual(set(destinations), {0 if name == 'a' else 1 for name in names})
-                self.assertEqual(len(sources), int(world.rank < 2))
-                self.assertEqual(world.allreduce(len(destinations), op=MPI.SUM), 2)
                 state.mark_delivered()
                 self.assertEqual(state.combine(candidate, selection, Comm()), ())
-                self.assertIs(state._metadata_comm, graph)
-                state.close()
-                self.assertIsNone(state._metadata_comm)
-                self.assertFalse(graph)
 
-        # One owner needs only a gather; no topology communicator is created.
+        # One owner still needs only a gather.
         single = context(('a', 'b'), groups=(('all', ('a', 'b')),))
         names = ('a',) if world.rank == 0 else ('b',) if world.rank == 2 else ()
         pools = make_cut_pools(single, names)
         for name in names:
             pools[name].add(cut(name, name, 1.))
         state = FixedAggregation(single, pools)
-        rows = state.combine(MasterCandidate(1, (0., 0.), (0.,)),
-            AggregationSelection((), {name: (name,) for name in names}), Comm())
-        self.assertIsNone(state._metadata_comm)
+        with patch.object(Comm, 'alltoall', side_effect=AssertionError('Single owner needs only gather')):
+            rows = state.combine(MasterCandidate(1, (0., 0.), (0.,)),
+                AggregationSelection((), {name: (name,) for name in names}), Comm())
         self.assertEqual([row.constant for row in rows], [2.] if world.rank == 0 else [])
 
     def test_group_owners_publish_directly_and_match_extensive_form(self):
@@ -367,7 +363,6 @@ class TestFixedAggregationMPI(unittest.TestCase):
         for name in names:
             pools[name].add(cut(name, name, 1.))
         state = FixedAggregation(ctx, pools, batch_size=1)
-        self.addCleanup(state.close)
         for iteration, selected in enumerate(('a', 'b'), start=1):
             selection = AggregationSelection((), {
                 name: (name,) if name == selected else () for name in names})
