@@ -187,6 +187,11 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     if solution_grouping_requested(options):
         groups, diagnostics = distributed_solution_groups(
             comm, summaries, context, options)
+        # Singleton groups need no aggregation: use the normal scenario-owned
+        # multicut path, including its local admission and direct cut delivery.
+        if all(len(members) == 1 for _, members in groups):
+            groups = ()
+            diagnostics['summary'] += '; using multicut (no scenarios merged)'
         global_toc(diagnostics['summary'], comm.Get_rank() == 0)
         context = replace(context, aggregation_groups=groups)
         options['_solution_grouping'] = diagnostics

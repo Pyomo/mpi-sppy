@@ -146,6 +146,28 @@ class TestSolutionGrouping(unittest.TestCase):
 
 @unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, 'requires three ranks')
 class TestSolutionGroupingMPI(unittest.TestCase):
+    def test_all_singletons_use_multicut_without_aggregation(self):
+        from mpisppy.opt.lshaped import solve_lshaped
+        from mpisppy.tests.test_lshaped_startup import scenario
+
+        for neighborhood in (False, True):
+            with self.subTest(neighborhood=neighborhood), patch(
+                    'mpisppy.utils.lshaped.aggregation.FixedAggregation',
+                    side_effect=AssertionError('Singletons must not initialize aggregation')):
+                result = solve_lshaped(('a', 'b'), scenario,
+                    dict(root_solver='highs', sp_solver='highs',
+                         neighborhood_master=neighborhood, cut_group_threshold=0.,
+                         max_cuts_per_scenario=2, max_iter=40, lp_max_iter=2,
+                         abs_gap=1e-6, rel_gap=0.))
+                self.assertEqual(result.termination, 'optimal')
+                self.assertAlmostEqual(result.inner_bound, 8.75)
+                self.assertAlmostEqual(result.outer_bound, 8.75)
+                self.assertEqual(result.wheel.spcomm.opt.context.aggregation_groups, ())
+                self.assertEqual(result.wheel.spcomm.opt.context.eta_ids, ('a', 'b'))
+                info = result.local_diagnostics['solution_grouping']
+                self.assertEqual(info['group_count'], 2)
+                self.assertIn('using multicut', info['summary'])
+
     def test_xpress_persistent_integer_startup_and_neighborhood(self):
         import pyomo.environ as pyo
 

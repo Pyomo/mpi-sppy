@@ -269,6 +269,8 @@ threshold-implied count, actual count, whether the cap forced merges, and
 the resulting maximum distance. A threshold of 0.05 means 5% of variable
 ranges in an RMS sense; it does not bound each coordinate separately.
 Probabilities weight the resulting cuts but do not weight this distance.
+If every resulting group contains one scenario, the run uses ordinary multicut
+delivery with no grouped-cut metadata exchange or coefficient reductions.
 Grouping requires optimal wait-and-see LP solutions. Computing exact pairwise
 distances takes work proportional to the square of the scenario count times
 the number of first-stage variables. The preparation master stores a distance
