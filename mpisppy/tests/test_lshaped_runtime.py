@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from mpisppy.extensions.extension import Extension
 from mpisppy.opt.lshaped_driver import (
     Coordinator,
     ScenarioCertificate,
+    _publish_bounds,
     _report_evaluation,
 )
 from mpisppy.spin_the_wheel import WheelSpinner
@@ -25,7 +27,12 @@ from mpisppy.tests.test_lshaped_integration import configuration
 from mpisppy.tests.test_lshaped_stabilization_mpi import scenario
 from mpisppy.utils import cfg_vanilla, sputils
 from mpisppy.utils.lshaped.data import EvaluationStatus
-from mpisppy.utils.lshaped.master import MasterDescriptor, MasterSolverState
+from mpisppy.utils.lshaped.master import (
+    MasterBuildContext,
+    MasterDescriptor,
+    MasterSolverState,
+)
+from mpisppy.utils.lshaped.numeric import NumericCodec
 from mpisppy.utils.lshaped.protocol import MasterCandidate
 
 
@@ -116,6 +123,36 @@ class TestMasterSolverServices(unittest.TestCase):
 
 
 class TestEvaluationReporting(unittest.TestCase):
+    def test_incumbent_letters_survive_transport_and_mark_only_improvements(self):
+        for minimizing in (False, True):
+            for source, char in (('master', '*'), ('master_evaluation', '*'),
+                                 ('stabilized_master', 'A'), ('rens', 'E'), ('rins', 'I'),
+                                 ('local_search', 'L'), ('external', 'U'), ('file:policy.csv', 'U')):
+                with self.subTest(minimizing=minimizing, source=source):
+                    context = MasterBuildContext(('a',), ('x',), {'a': 0.}, (), minimizing, 0.)
+                    owner = SimpleNamespace(options={}, is_minimizing=minimizing)
+                    coordinator = Coordinator(owner)
+                    coordinator.lower = 0.
+                    candidate = MasterCandidate(1, (0.,), (0.,), master_cost=0., source=source)
+                    codec = NumericCodec(context)
+                    candidate = codec.unpack_candidate(codec.pack_candidate(candidate))
+                    results = (ScenarioCertificate('a', 1, EvaluationStatus.OPTIMAL, 10.),)
+                    coordinator.certify(candidate, results)
+                    hub = LShapedCutHub.__new__(LShapedCutHub)
+                    hub.opt, hub.options, hub.strata_rank = owner, {}, 0
+                    hub.initialize_bound_values()
+                    hub.clear_latest_chars()
+                    _publish_bounds(hub, coordinator)
+                    self.assertEqual(hub.latest_ib_char, char)
+                    self.assertEqual(hub.latest_ob_char, '*')
+                    self.assertEqual(hub.get_update_string(), '* ' + char)
+                    hub.clear_latest_chars()
+                    coordinator.certify(replace(candidate, candidate_id=2, source='external'),
+                                        tuple(replace(r, candidate_id=2) for r in results))
+                    _publish_bounds(hub, coordinator)
+                    self.assertEqual(hub.get_update_string(), '   ')
+                    self.assertEqual(coordinator.incumbent_source, source)
+
     def test_reports_only_current_metrics_and_active_worker_durations(self):
         candidate = MasterCandidate(7, (0.,), (0.,), phase='lp', source='master')
         diagnostics = {'lp_recourse': dict(candidate_id=7, positive_error=.25,

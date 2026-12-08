@@ -9,7 +9,7 @@ import pyomo.environ as pyo
 
 from mpisppy import MPI
 from mpisppy.opt.lshaped import solve_lshaped
-from mpisppy.opt.lshaped_driver import Coordinator
+from mpisppy.opt.lshaped_driver import NEIGHBORHOOD_SOURCES, Coordinator
 from mpisppy.opt.lshaped_models import LShapedMasterModel
 from mpisppy.opt.lshaped_neighborhood import (
     LShapedNeighborhoodModel,
@@ -270,6 +270,7 @@ class TestNeighborhood(unittest.TestCase):
         incumbent = MasterCandidate(1, (5.,), (0., 0.), master_cost=10.)
         point = MasterCandidate(2, (1.5,), (0., 0.), phase='lp')
         candidate = owner.solve_neighborhood(point, incumbent, 3)
+        self.assertEqual(candidate.source, 'rens')
         self.assertEqual(candidate.values, (1.,))  # RENS interval [1,2], not free [0,5].
         self.assertEqual(owner.descriptor.first_stage_variables['ROOT:0'].bounds, (0, 5))
         owner.reset_neighborhood()
@@ -277,6 +278,7 @@ class TestNeighborhood(unittest.TestCase):
         self.assertEqual(candidate.values, (3.,))  # Integral LP coordinate is fixed.
         owner.reset_neighborhood()
         candidate = owner.solve_neighborhood(replace(point, phase='mip'), incumbent, 7)
+        self.assertEqual(candidate.source, 'local_search')
         self.assertEqual(candidate.values, (0.,))  # MIP neighborhood frees the single coordinate.
 
     def test_imported_incumbent_waits_for_lp_reference(self):
@@ -537,11 +539,14 @@ class TestRelaxationNeighborhood(unittest.TestCase):
         point = MasterCandidate(2, (1.5,), (0., 0.), phase='lp')
         incumbent = MasterCandidate(1, (4.,), (0., 0.), master_cost=8.)
         with patch.object(owner, '_refresh_lp', side_effect=AssertionError('LP warm start must reuse main LP')):
-            self.assertEqual(owner.solve_neighborhood(point, incumbent, 3).values, (1.,))
+            candidate = owner.solve_neighborhood(point, incumbent, 3)
+            self.assertEqual((candidate.values, candidate.source), ((1.,), 'rens'))
             owner._restart_neighborhood = True  # completed RENS feedback
-            self.assertEqual(owner.solve_neighborhood(point, incumbent, 5).values, (0.,))
+            candidate = owner.solve_neighborhood(point, incumbent, 5)
+            self.assertEqual((candidate.values, candidate.source), ((0.,), 'rins'))
             point = replace(point, candidate_id=4, values=(3.5,))
-            self.assertEqual(owner.solve_neighborhood(point, incumbent, 7).values, (3.,))
+            candidate = owner.solve_neighborhood(point, incumbent, 7)
+            self.assertEqual((candidate.values, candidate.source), ((3.,), 'rens'))
         stats = owner.lshaped_diagnostics['neighborhood']
         self.assertEqual((stats['lp_rens_searches'], stats['lp_rins_searches'], stats['lp_refreshes']), (2, 1, 0))
 
@@ -980,7 +985,7 @@ class TestNeighborhoodMPI(unittest.TestCase):
         self.assertAlmostEqual(result.outer_bound, 6.25)
         if MPI.COMM_WORLD.rank < MPI.COMM_WORLD.size-2:
             stats = result.local_diagnostics['stabilization_average']
-            self.assertGreater(stats['sources'].get('neighborhood', 0), 0)
+            self.assertGreater(sum(stats['sources'].get(source, 0) for source in NEIGHBORHOOD_SOURCES), 0)
         elif MPI.COMM_WORLD.rank == MPI.COMM_WORLD.size-2:
             stats = result.local_diagnostics['synchronous_stabilization']
             self.assertEqual(stats['strategy'], 'feasible_average')
@@ -1202,7 +1207,7 @@ class TestNeighborhoodMPI(unittest.TestCase):
         self.assertEqual(result.termination, 'optimal')
         self.assertAlmostEqual(result.inner_bound, 6.25)
         self.assertAlmostEqual(result.outer_bound, 6.25)
-        self.assertTrue(any(a['source'] == 'neighborhood' for a in result.incumbent_evaluations))
+        self.assertTrue(any(a['source'] in NEIGHBORHOOD_SOURCES for a in result.incumbent_evaluations))
 
     def test_recourse_switch_options_and_certificates_reach_hub(self):
         for invalid in ({'lp_recourse_window': 0}, {'lp_recourse_window': True},
@@ -1248,12 +1253,12 @@ class TestNeighborhoodMPI(unittest.TestCase):
         original = Coordinator.certify
         def certify(coordinator, candidate, results):
             original(coordinator, candidate, results)
-            if candidate.source == 'neighborhood':
+            if candidate.source in NEIGHBORHOOD_SOURCES:
                 coordinator.termination = 'time_limit'
         with patch.object(Coordinator, 'certify', certify):
             result = self.run_case(payload_words=4, control_payload_words=4)
         self.assertIn(result.termination, ('time_limit', 'optimal'))
-        self.assertTrue(any(a['source'] == 'neighborhood' for a in result.incumbent_evaluations))
+        self.assertTrue(any(a['source'] in NEIGHBORHOOD_SOURCES for a in result.incumbent_evaluations))
         self.assertIsNotNone(result.inner_bound)
 
     def test_imported_incumbent_starts_search_before_first_master_point(self):
@@ -1266,7 +1271,7 @@ class TestNeighborhoodMPI(unittest.TestCase):
             return original_solve(owner)
         observed = []
         def certify(coordinator, candidate, results):
-            if candidate.source == 'neighborhood':
+            if candidate.source in NEIGHBORHOOD_SOURCES:
                 observed.append(coordinator.iterations)
             original_certify(coordinator, candidate, results)
         # Imported policy x=5 supplies an incumbent immediately. The heuristic

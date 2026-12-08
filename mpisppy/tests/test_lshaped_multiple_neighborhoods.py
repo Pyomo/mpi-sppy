@@ -7,6 +7,7 @@ from unittest.mock import patch
 from mpisppy import MPI
 from mpisppy.cylinders.lshaped_master import LShapedExtraNeighborhoodSpoke
 from mpisppy.opt.lshaped import solve_lshaped
+from mpisppy.opt.lshaped_driver import NEIGHBORHOOD_SOURCES
 from mpisppy.opt.lshaped_models import LShapedMasterModel
 from mpisppy.tests.test_lshaped_neighborhood import explicit, scenario
 from mpisppy.utils.lshaped.defaults import neighborhood_master_count
@@ -107,7 +108,7 @@ class TestMultipleNeighborhoodMPI(unittest.TestCase):
         self.assertEqual(result.termination, 'optimal')
         self.assertAlmostEqual(result.inner_bound, 6.25)
         self.assertAlmostEqual(result.outer_bound, 6.25)
-        rows = [r for r in result.incumbent_evaluations if r['source'] == 'neighborhood']
+        rows = [r for r in result.incumbent_evaluations if r['source'] in NEIGHBORHOOD_SOURCES]
         self.assertEqual({r['candidate_id'] % 3 for r in rows}, {1, 2})
         ids = [r['candidate_id'] for r in rows]
         self.assertEqual(len(ids), len(set(ids)))

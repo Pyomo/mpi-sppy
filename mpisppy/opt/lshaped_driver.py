@@ -46,6 +46,12 @@ from mpisppy.utils.sputils import (
     not_good_enough_results,
 )
 
+NEIGHBORHOOD_SOURCES = ('neighborhood', 'rens', 'rins', 'local_search')
+INCUMBENT_SOURCE_CHARS = {
+    'master': '*', 'master_evaluation': '*', STABILIZED_SOURCE: 'A',
+    'rens': 'E', 'rins': 'I', 'local_search': 'L', 'neighborhood': 'L',
+}
+
 
 @dataclass(frozen=True)
 class MasterOutcome:
@@ -1043,7 +1049,7 @@ def hub_driver(hub):
             recipient(i)
             candidate, pending[i] = pending[i], None
             if i and (candidate.outer_bound is not None or candidate.phase != 'incumbent'
-                      or candidate.source != 'neighborhood'):
+                      or candidate.source not in NEIGHBORHOOD_SOURCES):
                 raise LShapedProtocolError('Invalid neighborhood candidate or global-bound publication')
             if candidate.candidate_id % len(channels) != i:
                 raise LShapedProtocolError('Candidate ID does not belong to its master')
@@ -1224,4 +1230,5 @@ def _publish_bounds(hub, coordinator):
     if coordinator.lower is not None:
         hub.BestOuterBound = hub.OuterBoundUpdate(sign * coordinator.lower)
     if coordinator.upper is not None:
-        hub.BestInnerBound = hub.InnerBoundUpdate(sign * coordinator.upper)
+        char = INCUMBENT_SOURCE_CHARS.get(coordinator.incumbent_source, 'U')
+        hub.BestInnerBound = hub.InnerBoundUpdate(sign * coordinator.upper, char=char)

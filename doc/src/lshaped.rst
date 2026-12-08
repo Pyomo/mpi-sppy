@@ -670,6 +670,14 @@ neighborhoods default to ``keepbasis=0``; explicit solver options override it.
 Startup is iteration zero. Normal master rounds advance the solver-option
 schedule; extra incumbent evaluations do not. The standard hub bounds and gap
 table is always printed, independently of ``--display-progress``.
+Its incumbent-update letter identifies the evaluated policy that improved the
+bound: ``*`` for the master point, ``A`` for the in-out stabilization point,
+``E`` for RENS, ``I`` for RINS, and ``L`` for rotating local search around an
+incumbent. ``U`` denotes a user-supplied or file-loaded policy. Neighborhood
+candidates retain their method as ``rens``, ``rins``, or ``local_search`` in
+the result's source diagnostics. These letters appear only on improving
+incumbent updates; the outer-bound marker remains unchanged.
+
 ``--display-progress`` adds master-solve and recourse-evaluation start messages,
 master solve outcomes, and a compact evaluation summary with phase, source,
 scenario outcomes, and selected optimality/feasibility cut counts. A current

@@ -451,8 +451,9 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
                     self._infeasible_neighborhoods.add(self._active_neighborhood_key[:2])
                 self._restart_neighborhood = True
                 return None
+            source = stats['last_method'] if relaxation else 'local_search' if use_incumbent else 'rens'
             candidate = _master_candidate(self, candidate_id, outcome, None,
-                phase='incumbent', source='neighborhood', deliver_cuts=True)
+                phase='incumbent', source=source, deliver_cuts=True)
             if not candidate.incumbent_eligible:
                 self._restart_neighborhood = True
                 return None
@@ -590,7 +591,7 @@ def neighborhood_driver(master):
             continue
         objective = candidate.master_cost + sum(s['objective'] for s in statuses) if all(
             s['objective'] is not None for s in statuses) else None
-        owner.incumbent_evaluations.append(dict(source='neighborhood', candidate_id=candidate_id,
+        owner.incumbent_evaluations.append(dict(source=candidate.source, candidate_id=candidate_id,
             status='accepted' if decision['result']['incumbent_id'] == candidate_id else 'not_improving',
             objective=objective if owner.is_minimizing or objective is None else -objective))
         if decision['kind'] == 'stop':

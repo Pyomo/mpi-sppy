@@ -289,7 +289,7 @@ class TestScenarioCutPool(unittest.TestCase):
             _on_leader=lambda action: action(), submit_evaluations=submit,
             send_control=lambda message: replies.append(message), send_boundsout=lambda: None,
             take_controls=lambda: [{'kind': 'stopped'}] if replies else [], progress=lambda: ({}, False),
-            InnerBoundUpdate=lambda value: value, OuterBoundUpdate=lambda value: value,
+            InnerBoundUpdate=lambda value, **kwargs: value, OuterBoundUpdate=lambda value: value,
             determine_termination=lambda **kwargs: False)
         with patch('mpisppy.opt.lshaped_driver._pause'):
             hub_driver(hub)
