@@ -129,9 +129,12 @@ def propose_reference(data, xbar, options, remaining=None):
     solver.options['honor_original_bounds'] = 'yes'
     solver.options.setdefault('tol', 1e-8)
     if method == 'proximity':
-        solver.options.setdefault('mu_target', options.get(
+        # Older AMPL drivers do not expose every native Ipopt option as a
+        # command-line keyword. Pyomo's OF_ prefix uses a managed options file.
+        target = solver.options.pop('mu_target', options.get(
             'stabilization_ipopt_mu_target', DEFAULTS['stabilization_ipopt_mu_target']))
-        diagnostics['mu_target'] = float(solver.options['mu_target'])
+        solver.options.setdefault('OF_mu_target', target)
+        diagnostics['mu_target'] = float(solver.options['OF_mu_target'])
     if remaining is not None:
         solver.options['max_cpu_time'] = min(remaining, solver.options.get('max_cpu_time', remaining))
     objective = cache.objective

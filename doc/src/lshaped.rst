@@ -410,7 +410,14 @@ bound midpoints. Auxiliary variables use midpoint initialization
 in both modes and fixed variables are preserved. This changes the solver's
 starting point, not the proximity objective or reference retention policy.
 For ``stabilization_ipopt_options``,
-its explicit ``mu_target`` overrides ``stabilization_ipopt_mu_target``. Nonzero
+its explicit ``mu_target`` overrides ``stabilization_ipopt_mu_target``;
+``OF_mu_target`` takes precedence if both forms are supplied. The proximity
+initializer sends this option through Pyomo's temporary Ipopt options file,
+so it also works with AMPL drivers that do not recognize ``mu_target`` as a
+command-line keyword. This preserves the same quadratic objective and positive
+barrier target. Pyomo's ``OF_`` options cannot be combined with an explicit
+``option_file_name``; supply file options through ``stabilization_ipopt_options``
+using the ``OF_`` prefix instead. Nonzero
 bound relaxation is rejected. Diagnostics in ``interior_reference`` report
 acceptance, target, Ipopt solve time, total search time, rounds, recourse
 evaluations, generated feasibility cuts, displacement, bound margins and

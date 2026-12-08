@@ -1,11 +1,13 @@
 """Optional interior startup references preserve master and bound semantics."""
 
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pyomo.environ as pyo
 from pyomo.common.errors import ApplicationError
+from pyomo.common.tempfiles import TempfileManager
 from pyomo.opt import SolutionStatus, SolverResults
 
 from mpisppy import MPI
@@ -74,7 +76,7 @@ class TestInteriorReference(unittest.TestCase):
         self.assertIsNone(point)
         self.assertEqual(info['status'], 'solver_failed')
         self.assertIn('Ipopt process failed', info['error'])
-        self.assertEqual(solver.options['mu_target'], 1e-6)
+        self.assertEqual(solver.options['OF_mu_target'], 1e-6)
         self.assertIs(model.obj.expr, original)
         self.assertTrue(all(v.value is None for v in data['cache'].variables))
         self.assertNotIn('proposed_snapshot', data)
@@ -156,7 +158,7 @@ class TestInteriorReference(unittest.TestCase):
         def check_objective(*args, **kwargs):
             self.assertEqual(model.obj.expr.polynomial_degree(), 2)
             self.assertEqual(model.x[0].value, .8)
-            self.assertEqual(solver.options['mu_target'], 1e-4)
+            self.assertEqual(solver.options['OF_mu_target'], 1e-4)
             return solve(*args, **kwargs)
         with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
                 patch.object(solver, 'solve', side_effect=check_objective):
@@ -172,6 +174,30 @@ class TestInteriorReference(unittest.TestCase):
         self.assertIsNone(info['bound_shift'])
         self.assertIs(model.obj.expr, original)
         self.assertTrue(all(v.value is None for v in data['cache'].variables))
+
+    def test_proximity_barrier_target_uses_native_options_file(self):
+        for configured, expected in (
+                ({}, 1e-6),
+                ({'stabilization_ipopt_mu_target': 1e-4}, 1e-4),
+                ({'stabilization_ipopt_options': {'mu_target': 2e-4}}, 2e-4),
+                ({'stabilization_ipopt_options': {'OF_mu_target': 3e-4}}, 3e-4),
+                ({'stabilization_ipopt_options': {'mu_target': 2e-4, 'OF_mu_target': 3e-4}}, 3e-4)):
+            with self.subTest(configured=configured):
+                solver = pyo.SolverFactory('ipopt')
+                def inspect_command(*args, **kwargs):
+                    with TempfileManager:
+                        command = solver.create_command_line('ipopt', ['reference.nl'])
+                        self.assertFalse(any(arg.startswith('mu_target=') for arg in command.cmd))
+                        filename = next(arg.split('=', 1)[1] for arg in command.cmd
+                                        if arg.startswith('option_file_name='))
+                        self.assertEqual(Path(filename).read_text(), f'mu_target {expected}\n')
+                    raise ApplicationError('stop after inspecting command')
+                with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
+                     patch.object(solver, 'available', return_value=True), \
+                     patch.object(solver, 'solve', side_effect=inspect_command):
+                    _, info = propose_reference(master_data(), (0., 1.),
+                        dict(stabilization_initial_reference='proximity', **configured))
+                self.assertEqual(info['mu_target'], expected)
 
     def test_center_opens_bounds_near_xbar_and_restores_model(self):
         solver = pyo.SolverFactory('ipopt')
