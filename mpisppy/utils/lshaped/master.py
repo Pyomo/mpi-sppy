@@ -23,10 +23,11 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import pyomo.environ as pyo
+from pyomo.common.modeling import unique_component_name
 from pyomo.core import Constraint, SOSConstraint, Var
 from pyomo.core.base.componentuid import ComponentUID
 from pyomo.core.expr.numeric_expr import LinearExpression
-from pyomo.core.expr.visitor import identify_variables, replace_expressions
+from pyomo.core.expr.visitor import identify_variables
 from pyomo.core.plugins.transform.discrete_vars import RelaxIntegerVars
 from pyomo.repn.standard_repn import generate_standard_repn
 
@@ -119,6 +120,46 @@ class MasterBuildContext:
                  zip(self.variable_ids, self.first_stage_coefficients) if c != 0]
         return LinearExpression(
             linear_coefs=[c for c, _ in terms], linear_vars=[v for _, v in terms])
+
+
+@dataclass
+class MasterModel:
+    """Application master before mpi-sppy adds recourse approximations.
+
+    Supply one active objective containing master-owned costs in the original
+    sense, and first-stage variables in scenario nonant order. Embedded recourse
+    costs must be probability weighted; decomposed recourse and its constants
+    do not belong in this objective. Construction requires no startup context.
+    """
+    model: object
+    first_stage_variables: dict
+    embedded_scenarios: tuple = ()
+    validate_candidate: object = None
+    scenario_solution_variables: dict | None = None
+
+
+def finalize_master(master, context):
+    """Add grouped recourse approximations and normalize the objective once."""
+    if not isinstance(master, MasterModel):
+        raise TypeError('master_creator must return a MasterModel')
+    model = master.model
+    objective = find_active_objective(model)
+    is_minimizing = objective.sense == pyo.minimize
+    cost = objective.expr if is_minimizing else -objective.expr
+    etas = pyo.Var(context.eta_ids, domain=pyo.Reals,
+                   bounds=lambda m, key: (context.master_eta_lower_bounds[key], None))
+    model.add_component(unique_component_name(model, 'eta'), etas)
+    objective.set_value(cost + pyo.quicksum(etas.values()))
+    objective.sense = pyo.minimize
+    descriptor = MasterDescriptor(
+        model, master.first_stage_variables, dict(etas.items()),
+        master.embedded_scenarios, is_minimizing,
+        actual_cost=lambda: pyo.value(cost),
+        validate_candidate=master.validate_candidate,
+        scenario_solution_variables=master.scenario_solution_variables,
+    ).validate(context)
+    descriptor.apply_first_stage_bounds(context)
+    return descriptor
 
 
 @dataclass
@@ -262,7 +303,6 @@ class InferredMasterBuilder:
         self.scenario_creator_kwargs = scenario_creator_kwargs
         self.all_scenario_names = context.scenario_names
         self.root_scenarios = context.embedded_scenarios
-        self.valid_eta_lb = context.master_eta_lower_bounds
         self.is_minimizing = context.is_minimizing
         self.objective_constant = context.objective_constant
         self.relax_root = relax_root
@@ -274,25 +314,16 @@ class InferredMasterBuilder:
         else:
             self._create_root_no_scenarios()
         model = self.root
-        cost = replace_expressions(model.obj.expr, {id(v): 0 for v in model.eta.values()})
-        eta_ids = {id(v) for v in model.eta.values()}
         solutions = {}
         for name in self.root_scenarios:
             scenario = model if len(self.root_scenarios) == 1 else model.component(name)
             solutions[name] = {str(ComponentUID(v, context=scenario)): v
-                               for v in scenario.component_data_objects(Var)
-                               if id(v) not in eta_ids}
-        return MasterDescriptor(
+                               for v in scenario.component_data_objects(Var)}
+        return finalize_master(MasterModel(
             model, dict(zip(self.context.variable_ids, self.root_vars)),
-            dict(model.eta.items()), self.root_scenarios, self.is_minimizing,
-            actual_cost=lambda: pyo.value(cost),
+            self.root_scenarios,
             scenario_solution_variables=solutions,
-        ).validate(self.context)
-
-    def _add_root_etas(self, root, index):
-        def _eta_bounds(m, s):
-            return (self.valid_eta_lb[s],None)
-        root.eta = pyo.Var(index, within=pyo.Reals, bounds=_eta_bounds)
+        ), self.context)
 
     def _create_root_no_scenarios(self):
 
@@ -319,10 +350,7 @@ class InferredMasterBuilder:
             if id(var) not in nonant_ids:
                 _del_var(var)
 
-        self._add_root_etas(root, self.context.eta_ids)
-
-        # pulls the current objective expression, adds in the eta variables,
-        # and removes the second stage variables from the expression
+        # Retain only master-owned terms; finalization adds recourse variables.
         obj = find_active_objective(root)
 
         repn = objective_repn(root, self.root_vars)
@@ -349,19 +377,7 @@ class InferredMasterBuilder:
                 quadratic_coefs.append(coef)
                 quadratic_vars.append((x,y))
 
-        # checks if model sense is max, if so negates the objective
-        if not self.is_minimizing:
-            for i,coef in enumerate(linear_coefs):
-                linear_coefs[i] = -coef
-            for i,coef in enumerate(quadratic_coefs):
-                quadratic_coefs[i] = -coef
-
-        # add the etas
-        for var in root.eta.values():
-            linear_vars.append(var)
-            linear_coefs.append(1)
-
-        expr = LinearExpression(constant=constant if self.is_minimizing else -constant, linear_coefs=linear_coefs,
+        expr = LinearExpression(constant=constant, linear_coefs=linear_coefs,
                                 linear_vars=linear_vars)
         if quadratic_coefs:
             expr += pyo.quicksum(
@@ -371,7 +387,7 @@ class InferredMasterBuilder:
         root.del_component(obj)
 
         # set root objective function
-        root.obj = pyo.Objective(expr=expr, sense=pyo.minimize)
+        root.obj = pyo.Objective(expr=expr, sense=pyo.minimize if self.is_minimizing else pyo.maximize)
 
         # These preparation caches retain detached recourse variables/rows.
         # They have no consumer after the inferred root is built.
@@ -424,9 +440,6 @@ class InferredMasterBuilder:
         if self.relax_root:
             RelaxIntegerVars().apply_to(root)
 
-        # Each eta represents one group of nonembedded scenarios.
-        self._add_root_etas(root, self.context.eta_ids)
-
         obj = find_active_objective(root)
 
         repn = objective_repn(root, [v for v in root.component_data_objects(Var)
@@ -450,20 +463,7 @@ class InferredMasterBuilder:
             elif id(y) not in nonant_ids:
                 quadratic_coefs[i] *= scen_prob
 
-        # NOTE: the LShaped code negates the objective, so
-        #       we do the same here for consistency
-        if not self.is_minimizing:
-            for i,coef in enumerate(linear_coefs):
-                linear_coefs[i] = -coef
-            for i,coef in enumerate(quadratic_coefs):
-                quadratic_coefs[i] = -coef
-
-        # add the etas
-        for var in root.eta.values():
-            linear_vars.append(var)
-            linear_coefs.append(1)
-
-        expr = LinearExpression(constant=self.objective_constant if self.is_minimizing else -self.objective_constant, linear_coefs=linear_coefs,
+        expr = LinearExpression(constant=self.objective_constant, linear_coefs=linear_coefs,
                                 linear_vars=linear_vars)
         if repn.quadratic_vars:
             expr += pyo.quicksum(
@@ -473,7 +473,7 @@ class InferredMasterBuilder:
         root.del_component(obj)
 
         # set root objective function
-        root.obj = pyo.Objective(expr=expr, sense=pyo.minimize)
+        root.obj = pyo.Objective(expr=expr, sense=pyo.minimize if self.is_minimizing else pyo.maximize)
 
         self.root = root
 

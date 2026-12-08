@@ -12,7 +12,7 @@ from mpisppy.tests.utils import get_solver
 from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
 from mpisppy.utils.lshaped.data import CutRecord, EvaluationStatus
-from mpisppy.utils.lshaped.master import MasterDescriptor, MasterSolverState
+from mpisppy.utils.lshaped.master import MasterModel, MasterSolverState, finalize_master
 
 NAMES = ('low', 'mid', 'high')
 PROBABILITIES = dict(zip(NAMES, (.2, .3, .5)))
@@ -35,18 +35,12 @@ def accounting_scenario(name, maximizing=False, fixed=False):
     return m
 
 
-def explicit_master(context):
+def explicit_master(maximizing=False, constant=0.):
     m = pyo.ConcreteModel()
     m.policy = pyo.Var(bounds=(0, 5))
-    m.recourse = pyo.Var(context.eta_ids, bounds=lambda m, s: (context.master_eta_lower_bounds[s], None))
-    sign = 1 if context.is_minimizing else -1
-    # Original first-stage cost is 2*x for min and -2*x for max; the internal
-    # first-stage variable coefficient is consequently +2 in either case.
-    actual = sign * context.objective_constant + 2*m.policy
-    m.objective = pyo.Objective(expr=actual + sum(m.recourse.values()))
-    return MasterDescriptor(m, {'ROOT:0': m.policy}, dict(m.recourse.items()),
-                            is_minimizing=context.is_minimizing,
-                            actual_cost=lambda: pyo.value(actual))
+    m.objective = pyo.Objective(expr=constant + (-2 if maximizing else 2)*m.policy,
+                              sense=pyo.maximize if maximizing else pyo.minimize)
+    return MasterModel(m, {'ROOT:0': m.policy})
 
 
 class TestObjectiveAccounting(unittest.TestCase):
@@ -64,7 +58,9 @@ class TestObjectiveAccounting(unittest.TestCase):
         options = dict(root_solver=solver, sp_solver=solver, valid_eta_lb=dict.fromkeys(NAMES, -100),
                        root_scenarios=list(embedded), verbose=False, max_iter=30)
         ls = LShapedMethod(options, NAMES, accounting_scenario,
-                           scenario_creator_kwargs=kwargs, master_creator=master_creator)
+                           scenario_creator_kwargs=kwargs, master_creator=master_creator,
+                           master_creator_kwargs=dict(maximizing=maximizing,
+                               constant=sum(PROBABILITIES[s]*CONSTANTS[s] for s in NAMES)))
         ls.lshaped_algorithm()
         self.assertAlmostEqual(ls._LShaped_bound, expected, places=6)
         if ls.cylinder_rank == 0:
@@ -263,15 +259,15 @@ class TestNumericOracle(unittest.TestCase):
     def test_master_installs_general_eta_cut_and_deduplicates(self):
         from mpisppy.utils.lshaped.master import MasterBuildContext
         ctx = MasterBuildContext(NAMES, ('ROOT:0',), dict.fromkeys(NAMES, -100), (), True, 8.6)
-        descriptor = explicit_master(ctx).validate(ctx)
+        descriptor = finalize_master(explicit_master(constant=8.6), ctx)
         state = MasterSolverState(descriptor, 'highs')
         cut = CutRecord('cut:1', 'low', 0, 2, ('ROOT:0',), (-1,), (('low', -1), ('mid', -.5)))
         row = state.install_cut(cut)
         self.assertIsNotNone(row)
         self.assertIsNone(state.install_cut(cut))
         descriptor.model.policy.set_value(1)
-        descriptor.model.recourse['low'].set_value(0)
-        descriptor.model.recourse['mid'].set_value(0)
+        descriptor.model.eta['low'].set_value(0)
+        descriptor.model.eta['mid'].set_value(0)
         self.assertAlmostEqual(pyo.value(row.body), 1)
         from pyomo.opt import SolverResults
         limited = SolverResults()

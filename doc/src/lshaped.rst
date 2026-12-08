@@ -116,8 +116,8 @@ object to release the models while ``result.wheel`` remains referenced.
 
 ``mpisppy.utils.lshaped.prepare.lshaped_cylinders`` exposes the same deferred
 hub/spoke construction for applications managing ``WheelSpinner`` directly.
-Import ``MasterBuildContext`` and ``MasterDescriptor`` from
-``mpisppy.utils.lshaped.master`` when supplying an explicit ``master_creator``.
+Import ``MasterModel`` from ``mpisppy.utils.lshaped.master`` when supplying
+an explicit ``master_creator``.
 
 The split uses the full active scenario objective and first-stage variable
 list, **not** the scenario-tree root's registered cost expression. For
@@ -130,44 +130,50 @@ lower bound is therefore not generally valid. Without supplied
 initial recourse bounds/cuts. Supplied bounds must be scenario-indexed,
 probability-weighted, in internal minimization sense, and include constants.
 
-An explicit master must impose the application's first-stage constraints and
-use matching objective accounting. ``context.first_stage_coefficients`` follows
-``variable_ids`` in original objective sense, unweighted. The helper
-``context.first_stage_cost_expression(variables)`` constructs their expression
-in internal minimization sense. For a master **without embedded scenarios**:
+An explicit ``master_creator(**master_creator_kwargs)`` returns a
+``MasterModel`` containing the application's model and first-stage variable
+mapping. The callback runs once on each master rank during startup, concurrently
+with scenario construction and startup work on evaluator ranks. It receives no
+startup context, so it can build immediately.
+
+The model must have one active objective containing master-owned costs in the
+original objective sense. Supply the application's first-stage domains and
+constraints, including any auxiliary decisions needed to express them. Map
+``ROOT:0``, ``ROOT:1``, etc. to variables in the same order as the scenario
+nonant list. For example, a master without embedded scenarios:
 
 .. code-block:: python
 
     import pyomo.environ as pyo
-    from mpisppy.utils.lshaped.master import MasterDescriptor
+    from mpisppy.utils.lshaped.master import MasterModel
 
-    def master_creator(context):
+    def master_creator(capacity_limit, investment_cost):
         model = pyo.ConcreteModel()
-        # Add application domains and first-stage constraints here.
-        bounds = dict(zip(context.variable_ids, context.first_stage_bounds))
-        model.x = pyo.Var(context.variable_ids,
-                          bounds=lambda m, j: bounds[j])
-        model.eta = pyo.Var(context.eta_ids,
-            bounds=lambda m, g: (context.master_eta_lower_bounds[g], None))
-        variables = dict(model.x.items())
-        model.first_stage_cost = pyo.Expression(
-            expr=context.first_stage_cost_expression(variables))
-        model.obj = pyo.Objective(
-            expr=model.first_stage_cost + sum(model.eta.values()))
-        return MasterDescriptor(
-            model, variables, dict(model.eta.items()),
-            is_minimizing=context.is_minimizing,
-            actual_cost=lambda: pyo.value(model.first_stage_cost),
-        ).validate_cost(context)
+        model.capacity = pyo.Var(bounds=(0, capacity_limit))
+        model.obj = pyo.Objective(expr=investment_cost * model.capacity)
+        return MasterModel(model, {"ROOT:0": model.capacity})
 
-``validate_cost`` is an optional setup-time check of the affine objective's
-coefficients, constant and eta weights. It cannot verify an arbitrary
-``actual_cost`` callback; sharing an expression avoids inconsistent definitions.
-``context.objective_constant`` contains only expected embedded-scenario
-constants in original sense and is zero without embedding. Embedded masters
-must also account for embedded recourse and provide original scenario-variable
-mappings in ``descriptor.scenario_solution_variables`` for solution output.
-The simple cost validator above does not support embedded or nonlinear costs.
+Pass application data through ``master_creator_kwargs``. mpi-sppy adds one
+recourse variable per resolved scenario group, assigns its startup lower bound,
+normalizes the objective to minimization, and adds the recourse variables with
+unit coefficients. It also tightens first-stage bounds using the scenario
+intersection and installs startup cuts. Inferred masters use the same
+finalization. Applications do not create eta variables or supply an
+``actual_cost`` callback; mpi-sppy retains the master-owned objective expression
+for evaluating candidates.
+
+Once grouping and bounds are available, the main and neighborhood ranks finalize
+their masters concurrently while evaluators generate startup cuts. Neighborhood
+finalization does not wait for the main master's Ipopt reference initialization.
+
+For embedded scenarios, include their constraints and probability-weighted
+recourse costs and constants in the supplied objective. Set
+``MasterModel.embedded_scenarios`` to their names and provide
+``scenario_solution_variables`` mapping each name to a dictionary of original
+scenario variable names and master variables for solution output. Costs and
+constants belonging to decomposed scenarios remain in their subproblems.
+An optional ``validate_candidate`` callback can complete or check master-only
+decisions before accepting a candidate.
 
 Defaults and stopping
 ---------------------

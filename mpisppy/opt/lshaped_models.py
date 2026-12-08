@@ -27,7 +27,11 @@ from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.cut_pool import make_cut_pools
 from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator, recourse_primal_variables
 from mpisppy.utils.lshaped.defaults import DEFAULTS
-from mpisppy.utils.lshaped.master import InferredMasterBuilder, MasterSolverState
+from mpisppy.utils.lshaped.master import (
+    InferredMasterBuilder,
+    MasterSolverState,
+    finalize_master,
+)
 from mpisppy.utils.lshaped.protocol import fingerprint
 
 
@@ -74,7 +78,7 @@ class LShapedMasterBase(_ModelOwner):
                  scenario_creator_kwargs=None, master_creator=None,
                  master_creator_kwargs=None, options=None, mpicomm=None, initial_cuts=(),
                  initial_incumbent=None, incumbent_source=None, scenario_denouement=None,
-                 startup_anchor=None, startup_reference_data=None):
+                 startup_anchor=None, startup_reference_data=None, master_model=None):
         super().__init__(all_scenario_names, context, run_id, options, mpicomm)
         self.spcomm = None
         if self.mpicomm.Get_size() != 1:
@@ -83,6 +87,7 @@ class LShapedMasterBase(_ModelOwner):
         self.scenario_creator_kwargs = dict(scenario_creator_kwargs or {})
         self.master_creator = master_creator
         self.master_creator_kwargs = dict(master_creator_kwargs or {})
+        self.master_model = master_model
         self.initial_cuts = initial_cuts
         self.initial_incumbent = initial_incumbent
         self.startup_anchor = startup_anchor
@@ -102,15 +107,16 @@ class LShapedMasterBase(_ModelOwner):
     def prepare(self):
         if self.descriptor is None:
             if self.master_creator is not None:
-                descriptor = self.master_creator(self.context, **self.master_creator_kwargs)
+                if self.master_model is None:
+                    self.master_model = self.master_creator(**self.master_creator_kwargs)
+                descriptor = finalize_master(self.master_model, self.context)
             else:
                 if self.scenario_creator is None:
                     raise ValueError("An inferred master requires a scenario_creator")
                 descriptor = InferredMasterBuilder(
                     self.scenario_creator, self.scenario_creator_kwargs, self.context,
                     relax_root=False).build()
-            self.descriptor = descriptor.validate(self.context)
-            self.descriptor.apply_first_stage_bounds(self.context)
+            self.descriptor = descriptor
         return self.descriptor
 
     def prepare_solver(self):
@@ -223,7 +229,9 @@ class LShapedMasterBase(_ModelOwner):
                 mappings[name] = tuple(pairs)
             self.local_scenarios = scenarios
             self.local_scenario_names = tuple(scenarios)
-            self.bundling = self.master_creator is None and len(scenarios) > 1
+            # Output uses the original standalone scenarios, not the separate
+            # scenario copies assembled into an inferred master EF.
+            self.bundling = False
             self._output_mappings = mappings
         from mpisppy.utils.lshaped.solution import restore_application_model
         for name, pairs in self._output_mappings.items():

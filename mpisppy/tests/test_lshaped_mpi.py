@@ -22,7 +22,7 @@ from mpisppy.opt.lshaped import solve_lshaped
 from mpisppy.opt.lshaped_models import LShapedEvaluatorModel
 from mpisppy.tests.examples import farmer
 from mpisppy.utils import sputils
-from mpisppy.utils.lshaped.master import MasterDescriptor
+from mpisppy.utils.lshaped.master import MasterModel
 
 NAMES = ("low", "high")
 
@@ -49,36 +49,27 @@ def scenario(name, maximizing=False, incomplete=False, differing_rows=False, inf
     return model
 
 
-def explicit_master(context):
+def explicit_master(maximizing=False):
     model = pyo.ConcreteModel()
     model.policy = pyo.Var(bounds=(0, 3), domain=pyo.Integers)
-    model.theta = pyo.Var(context.eta_ids,
-                          bounds=lambda m, s: (context.master_eta_lower_bounds[s], None))
-    sign = 1 if context.is_minimizing else -1
-    cost = (sign*context.objective_constant
-            + context.first_stage_cost_expression({"ROOT:0": model.policy}))
-    model.obj = pyo.Objective(expr=cost + sum(model.theta.values()))
-    return MasterDescriptor(model, {"ROOT:0": model.policy}, dict(model.theta.items()),
-                            is_minimizing=context.is_minimizing,
-                            actual_cost=lambda: pyo.value(cost)).validate_cost(context)
+    model.obj = pyo.Objective(expr=(-4 if maximizing else 4)*model.policy,
+                              sense=pyo.maximize if maximizing else pyo.minimize)
+    return MasterModel(model, {"ROOT:0": model.policy})
 
 
-def explicit_embedded_master(context):
+def explicit_embedded_master(embedded_scenarios=NAMES):
     model = pyo.ConcreteModel()
     model.policy = pyo.Var(bounds=(0, 3), domain=pyo.Integers)
-    model.recourse = pyo.Var(context.embedded_scenarios, domain=pyo.NonNegativeReals)
-    model.rows = pyo.Constraint(context.embedded_scenarios,
+    model.recourse = pyo.Var(embedded_scenarios, domain=pyo.NonNegativeReals)
+    model.rows = pyo.Constraint(embedded_scenarios,
                                 rule=lambda m, s: m.policy + m.recourse[s] >= (1 if s == "low" else 3))
-    model.theta = pyo.Var(context.eta_ids,
-                         bounds=lambda m, s: (context.master_eta_lower_bounds[s], None))
-    cost = context.objective_constant + 4*model.policy + sum(
-        (.25 if s == "low" else .75)*3*model.recourse[s] for s in context.embedded_scenarios)
-    model.obj = pyo.Objective(expr=cost + sum(model.theta.values()))
-    return MasterDescriptor(model, {"ROOT:0": model.policy}, dict(model.theta.items()),
-                            embedded_scenarios=context.embedded_scenarios,
-                            actual_cost=lambda: pyo.value(cost),
-                            scenario_solution_variables={s: {"x": model.policy, "y": model.recourse[s]}
-                                                         for s in context.embedded_scenarios})
+    cost = 4*model.policy + sum(
+        (.25 if s == "low" else .75)*((2 if s == "low" else 6)+3*model.recourse[s])
+        for s in embedded_scenarios)
+    model.obj = pyo.Objective(expr=cost)
+    return MasterModel(model, {"ROOT:0": model.policy}, embedded_scenarios=embedded_scenarios,
+                       scenario_solution_variables={s: {"x": model.policy, "y": model.recourse[s]}
+                                                    for s in embedded_scenarios})
 
 
 def bounded_scenario(name, fixed=False, conflict=False, extra_row=False):
@@ -96,14 +87,12 @@ def bounded_scenario(name, fixed=False, conflict=False, extra_row=False):
     return model
 
 
-def bounded_explicit_master(context):
+def bounded_explicit_master():
     model = pyo.ConcreteModel()
     # Deliberately omit scenario bounds: the framework applies their intersection.
     model.policy = pyo.Var()
-    model.eta = pyo.Var(context.scenario_names, bounds=(0, None))
-    model.obj = pyo.Objective(expr=4*model.policy + sum(model.eta.values()))
-    return MasterDescriptor(model, {"ROOT:0": model.policy}, dict(model.eta.items()),
-                            actual_cost=lambda: 4*model.policy.value)
+    model.obj = pyo.Objective(expr=4*model.policy)
+    return MasterModel(model, {"ROOT:0": model.policy})
 
 
 @unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, "needs exactly three ranks")
@@ -119,7 +108,8 @@ class TestSynchronousLShaped(unittest.TestCase):
         # zero is not a valid eta bound for this maximization fixture.
         result = solve_lshaped(NAMES, scenario, self.options(valid_eta_lb={}), scenario_creator_kwargs=kwargs,
                                root_scenarios=embedded,
-                               master_creator=explicit_master if explicit else None)
+                               master_creator=explicit_master if explicit else None,
+                               master_creator_kwargs={'maximizing': kwargs.get('maximizing', False)})
         ef = sputils.create_EF(NAMES, scenario, scenario_creator_kwargs=kwargs)
         pyo.SolverFactory("highs").solve(ef)
         expected = pyo.value(sputils.find_active_objective(ef))
@@ -201,8 +191,8 @@ class TestSynchronousLShaped(unittest.TestCase):
                     if not explicit:
                         model.extra = pyo.Constraint(expr=model.x >= 2)
                     return model
-                def build(context):
-                    descriptor = explicit_master(context)
+                def build():
+                    descriptor = explicit_master()
                     model = descriptor.model
                     # Enforce the union, including the high-only restriction,
                     # in BOTH masters even though low is the representative.
@@ -313,8 +303,8 @@ class TestSynchronousLShaped(unittest.TestCase):
             self.assertGreaterEqual(values["x"] + values["y"], 1 if name == "low" else 3)
 
     def abort_explicit_embedded_mapping_missing(self):
-        def missing(context):
-            descriptor = explicit_embedded_master(context)
+        def missing():
+            descriptor = explicit_embedded_master()
             descriptor.scenario_solution_variables = None
             return descriptor
         solve_lshaped(NAMES, scenario, self.options(), root_scenarios=NAMES, master_creator=missing)
@@ -553,8 +543,8 @@ class TestSynchronousLShaped(unittest.TestCase):
         from mpisppy.opt.lshaped_driver import Coordinator
         observations = []
         original_record = Coordinator.observe
-        def auxiliary_master(context):
-            descriptor = explicit_master(context)
+        def auxiliary_master():
+            descriptor = explicit_master()
             model = descriptor.model
             model.auxiliary = pyo.Var(domain=pyo.Integers, bounds=(0, 2))
             model.auxiliary_row = pyo.Constraint(expr=model.auxiliary >= .5)

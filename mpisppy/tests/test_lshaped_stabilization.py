@@ -16,7 +16,7 @@ from mpisppy.opt.lshaped_driver import (
 from mpisppy.opt.lshaped_models import LShapedEvaluatorModel, LShapedMasterModel
 from mpisppy.tests.test_lshaped_aggregation import context, cut
 from mpisppy.utils.lshaped.cut_pool import make_cut_pools
-from mpisppy.utils.lshaped.master import MasterDescriptor
+from mpisppy.utils.lshaped.master import MasterModel
 from mpisppy.utils.lshaped.protocol import MasterCandidate
 from mpisppy.utils.lshaped.stabilization import (
     STABILIZED_SOURCE,
@@ -28,16 +28,14 @@ from mpisppy.utils.lshaped.stabilization import (
 )
 
 
-def master(ctx):
+def master():
     model = pyo.ConcreteModel()
     model.x = pyo.Var(bounds=(0., 2.))
     model.z = pyo.Var(bounds=(0., 4.))
     model.link = pyo.Constraint(expr=model.z == 2*model.x)
-    model.eta = pyo.Var(bounds=(0., None))
     cost = .75*model.x + model.z
-    model.obj = pyo.Objective(expr=cost+model.eta)
-    return MasterDescriptor(model, {'ROOT:0': model.x}, {'a': model.eta},
-                            actual_cost=lambda: pyo.value(cost))
+    model.obj = pyo.Objective(expr=cost)
+    return MasterModel(model, {'ROOT:0': model.x})
 
 
 class TestSynchronousStabilization(unittest.TestCase):
@@ -79,12 +77,11 @@ class TestSynchronousStabilization(unittest.TestCase):
         self.assertAlmostEqual(s.reference[s._eta_positions[0]], 5.)
 
     def test_decayed_hub_seed_survives_coalescing_without_rejuvenation(self):
-        def plain(ctx):
+        def plain():
             m = pyo.ConcreteModel()
             m.x = pyo.Var(bounds=(0., 2.))
-            m.eta = pyo.Var(bounds=(0., None))
-            m.obj = pyo.Objective(expr=m.x+m.eta)
-            return MasterDescriptor(m, {'ROOT:0': m.x}, {'a': m.eta}, actual_cost=lambda: pyo.value(m.x))
+            m.obj = pyo.Objective(expr=m.x)
+            return MasterModel(m, {'ROOT:0': m.x})
         owner = LShapedMasterModel(('a',), context(('a',), n=1, groups=()), 'decayed-seed',
             master_creator=plain, options=dict(root_solver='highs', synchronous_stabilization=True,
                 stabilization_reference='feasible_average', stabilization_average_half_life=10.),
@@ -125,7 +122,7 @@ class TestSynchronousStabilization(unittest.TestCase):
             for cid, x, eta in ((1, 2., 1.), (2, 0., 9.)):
                 owner.descriptor.model.x.set_value(x)
                 owner.descriptor.model.z.set_value(2*x)
-                owner.descriptor.model.eta.set_value(999.)
+                owner.descriptor.model.eta['a'].set_value(999.)
                 s.accept_evaluation(MasterCandidate(cid, (x,), (0.,), phase='lp',
                     incumbent_eligible=False, reference_eligible=True),
                     [dict(scenario_id='a', status='optimal', objective=eta)])
@@ -133,7 +130,7 @@ class TestSynchronousStabilization(unittest.TestCase):
         self.assertEqual(s.reference[s._x_positions[0]], 1.)
         self.assertEqual(s.reference[s._other_positions[0]], 2.)
         self.assertEqual(s.reference[s._eta_positions[0]], 5.)
-        self.assertEqual(owner.descriptor.model.eta.value, 999.)
+        self.assertEqual(owner.descriptor.model.eta['a'].value, 999.)
         before = s.reference.copy()
         s.accept_evaluation(MasterCandidate(3, (1.,), (0.,), reference_eligible=True),
                             [dict(scenario_id='a', status='infeasible', objective=None)])
@@ -179,12 +176,11 @@ class TestSynchronousStabilization(unittest.TestCase):
         self.assertIsNone(s.reference)
 
     def test_hub_average_keeps_startup_seed_once_and_ignores_incumbent_replacement(self):
-        def plain(ctx):
+        def plain():
             m = pyo.ConcreteModel()
             m.x = pyo.Var(bounds=(0., 2.))
-            m.eta = pyo.Var(bounds=(0., None))
-            m.obj = pyo.Objective(expr=m.x+m.eta)
-            return MasterDescriptor(m, {'ROOT:0': m.x}, {'a': m.eta}, actual_cost=lambda: pyo.value(m.x))
+            m.obj = pyo.Objective(expr=m.x)
+            return MasterModel(m, {'ROOT:0': m.x})
         owner = LShapedMasterModel(('a',), context(('a',), n=1, groups=()), 'average-seed',
             master_creator=plain, options=dict(root_solver='highs', synchronous_stabilization=True,
                 stabilization_reference='feasible_average'), mpicomm=MPI.COMM_SELF,
@@ -252,7 +248,7 @@ class TestSynchronousStabilization(unittest.TestCase):
     def seed(self, owner, stabilizer, x=2., eta=0., candidate_id=1):
         owner.descriptor.model.x.set_value(x)
         owner.descriptor.model.z.set_value(2*x)
-        owner.descriptor.model.eta.set_value(eta)
+        owner.descriptor.model.eta['a'].set_value(eta)
         candidate = MasterCandidate(candidate_id, (x,), (eta,),
             master_cost=2.75*x, phase='incumbent')
         stabilizer.accept_local(candidate, {'incumbent_id': candidate_id})
@@ -269,7 +265,7 @@ class TestSynchronousStabilization(unittest.TestCase):
                     model = owner.descriptor.model
                     owner.startup_anchor = ((1.,), (4.,))
                     owner.startup_reference_data = dict(cache=owner.validation_cache,
-                        snapshot=pyo.ComponentMap(((model.x, 1.), (model.z, 2.), (model.eta, 4.))))
+                        snapshot=pyo.ComponentMap(((model.x, 1.), (model.z, 2.), (model.eta['a'], 4.))))
                     # A neighborhood incumbent lacks this master's auxiliary z.
                     # Accepting it clears the moving reference, but retains the
                     # complete startup snapshot for stabilization.
@@ -491,13 +487,11 @@ class TestSynchronousStabilization(unittest.TestCase):
                 self.check_fractional_startup_anchor(lp_phase)
 
     def test_retained_xbar_uses_matching_eta_without_extra_solves(self):
-        def plain(ctx):
+        def plain():
             m = pyo.ConcreteModel()
             m.x = pyo.Var(bounds=(0., 2.))
-            m.eta = pyo.Var(bounds=(0., None))
-            m.obj = pyo.Objective(expr=m.x+m.eta)
-            return MasterDescriptor(m, {'ROOT:0': m.x}, {'a': m.eta},
-                                    actual_cost=lambda: pyo.value(m.x))
+            m.obj = pyo.Objective(expr=m.x)
+            return MasterModel(m, {'ROOT:0': m.x})
         for weight in (0., .1, 1.):
             with self.subTest(weight=weight):
                 owner = LShapedMasterModel(('a',), context(('a',), n=1, groups=()), 'retained-xbar',
@@ -513,10 +507,10 @@ class TestSynchronousStabilization(unittest.TestCase):
                     # A new, cheaper feasible mean normally displaces xbar.
                     s.accept_average(AverageReference(1, (1.,), (2.,), iteration=100))
                     owner.descriptor.model.x.set_value(0.)
-                    owner.descriptor.model.eta.set_value(0.)
+                    owner.descriptor.model.eta['a'].set_value(0.)
                     self.assertTrue(s.apply(SimpleNamespace(termination='optimal')))
                 self.assertAlmostEqual(owner.descriptor.model.x.value, .8*((1-weight)*1.+weight*.5))
-                self.assertAlmostEqual(owner.descriptor.model.eta.value, .8*((1-weight)*2.+weight*10.))
+                self.assertAlmostEqual(owner.descriptor.model.eta['a'].value, .8*((1-weight)*2.+weight*10.))
                 self.assertIsNone(s.anchor_objective)
                 self.assertIsNone(owner.best_master_solution)
                 # A rejected startup point must never become a retained seed.
@@ -526,13 +520,11 @@ class TestSynchronousStabilization(unittest.TestCase):
                 self.assertIsNone(rejected._retained_startup_reference)
 
     def check_fractional_startup_anchor(self, lp_phase):
-        def plain(ctx):
+        def plain():
             m = pyo.ConcreteModel()
             m.x = pyo.Var(domain=pyo.Integers, bounds=(0., 2.))
-            m.eta = pyo.Var(bounds=(0., None))
-            m.obj = pyo.Objective(expr=m.x+m.eta)
-            return MasterDescriptor(m, {'ROOT:0': m.x}, {'a': m.eta},
-                                    actual_cost=lambda: pyo.value(m.x))
+            m.obj = pyo.Objective(expr=m.x)
+            return MasterModel(m, {'ROOT:0': m.x})
         owner = LShapedMasterModel(('a',), context(('a',), n=1, groups=()), 'startup-anchor',
             master_creator=plain, options=dict(root_solver='highs', synchronous_stabilization=True,
                                               stabilization_reference='incumbent'),
@@ -652,7 +644,7 @@ class TestSynchronousStabilization(unittest.TestCase):
         m = owner.descriptor.model
         m.x.fix(.1)
         m.z.fix(.2)
-        m.eta.set_value(0.)
+        m.eta['a'].set_value(0.)
         s = SynchronousStabilizer(owner)
         s.accept_reference(MasterCandidate(1, (.1,), (1.,), master_cost=.275))
         self.assertFalse(s.apply(SimpleNamespace(termination='optimal', outer_bound=0.)))

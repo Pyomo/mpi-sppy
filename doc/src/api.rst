@@ -39,8 +39,8 @@ solves until the wheel runs. See :doc:`lshaped` for the user guide,
 including explicit-master objective accounting and extension requirements.
 
 Supporting modules live in ``mpisppy.utils.lshaped``. For example, import
-``MasterBuildContext`` and ``MasterDescriptor`` from
-``mpisppy.utils.lshaped.master``.
+``MasterModel`` from ``mpisppy.utils.lshaped.master`` for an explicit master
+callback. mpi-sppy adds the grouped recourse variables and finalizes the objective.
 
 .. autofunction:: mpisppy.utils.lshaped.prepare.lshaped_cylinders
 
@@ -54,7 +54,7 @@ callbacks. Certified scenario solutions remain on their owning hub or master
 ranks. ``scenario_denouement`` receives the restored incumbent with the original
 application objective and variable domains after solver/extension finalization.
 An explicit embedded master must provide complete original-variable mappings in
-``MasterDescriptor.scenario_solution_variables`` for application-model output.
+``MasterModel.scenario_solution_variables`` for application-model output.
 
 ``solve_lshaped`` returns the completed wheel as ``result.wheel``. Prefer its
 standard distributed writers for large solutions. The optional

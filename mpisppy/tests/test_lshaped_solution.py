@@ -111,6 +111,7 @@ class TestLShapedSolutionMPI(unittest.TestCase):
             return model
         hub, spokes = lshaped_cylinders(names, creator, options,
             root_scenarios=embedded, master_creator=explicit_embedded_master if explicit else None,
+            master_creator_kwargs=dict(embedded_scenarios=embedded),
             scenario_denouement=denouement)
         wheel = WheelSpinner(hub, spokes)
         wheel.spin()
@@ -132,9 +133,11 @@ class TestLShapedSolutionMPI(unittest.TestCase):
         directory = MPI.COMM_WORLD.bcast(tempfile.mkdtemp() if MPI.COMM_WORLD.rank == 0 else None)
         root_calls, tree_calls = [], []
         def root_writer(path, model, bundling):
+            self.assertFalse(bundling)
             root_calls.append(model.x.value)
             sputils.first_stage_nonant_writer(path, model, bundling)
         def tree_writer(path, name, model, bundling):
+            self.assertFalse(bundling)
             tree_calls.append(name)
             self.assertAlmostEqual(model.x.value, result['first_stage'][0])
             sputils.scenario_tree_solution_writer(path, name, model, bundling)
@@ -205,8 +208,8 @@ class TestLShapedSolutionMPI(unittest.TestCase):
         self.assertEqual(sorted(s for group in MPI.COMM_WORLD.allgather(written) for s in group), sorted(NAMES))
 
     def abort_incomplete_embedded_mapping_on_output(self):
-        def master_creator(context):
-            descriptor = explicit_embedded_master(context)
+        def master_creator():
+            descriptor = explicit_embedded_master(embedded_scenarios=('low',))
             del descriptor.scenario_solution_variables['low']['y']
             return descriptor
         hub, spokes = lshaped_cylinders(NAMES, scenario,

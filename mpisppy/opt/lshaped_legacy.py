@@ -26,11 +26,11 @@ from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
 from mpisppy.utils.lshaped.master import (
     InferredMasterBuilder,
     MasterBuildContext,
-    MasterDescriptor,
     MasterSolverState,
     _del_con,
     _first_stage_only,
     _get_nonant_ids,
+    finalize_master,
     objective_repn,
 )
 from mpisppy.utils.sputils import find_active_objective
@@ -236,10 +236,7 @@ class LShapedMethod(spbase.SPBase):
                 descriptor = InferredMasterBuilder(
                     self.scenario_creator, self.scenario_creator_kwargs, context, self.relax_root).build()
             else:
-                descriptor = self.master_creator(context, **self.master_creator_kwargs)
-                if not isinstance(descriptor, MasterDescriptor):
-                    raise TypeError("master_creator must return a MasterDescriptor")
-                descriptor.validate(context)
+                descriptor = finalize_master(self.master_creator(**self.master_creator_kwargs), context)
                 if self.relax_root:
                     RelaxIntegerVars().apply_to(descriptor.model)
             self.master_descriptor = descriptor

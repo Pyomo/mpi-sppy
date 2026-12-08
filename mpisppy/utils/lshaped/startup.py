@@ -297,6 +297,10 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
                 anchor_costs[-1] += 1
             admit_bootstrap(evaluation.cut, 'xbar')
         return False
+    # Grouping is now final. Release and finalize all masters while evaluator
+    # ranks prepare recourse and generate their startup cuts.
+    if master_builder is not None and comm.Get_rank() == comm.Get_size()-1:
+        master_builder(context)
     extension_hook('pre_solve_loop')
     limited = prepare_local()
     extension_hook('post_solve_loop')

@@ -18,7 +18,7 @@ from mpisppy.opt.lshaped_neighborhood import (
 from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.cut_pool import make_cut_pools
 from mpisppy.utils.lshaped.data import CutRecord
-from mpisppy.utils.lshaped.master import MasterBuildContext, MasterDescriptor
+from mpisppy.utils.lshaped.master import MasterBuildContext, MasterModel
 from mpisppy.utils.lshaped.numeric import NumericCodec
 from mpisppy.utils.lshaped.protocol import LShapedProtocolError, MasterCandidate
 
@@ -38,13 +38,11 @@ def context():
     return MasterBuildContext(('low', 'high'), ('ROOT:0',), {'low': 0., 'high': 0.}, (), True, 0.)
 
 
-def explicit(ctx):
+def explicit():
     m = pyo.ConcreteModel()
     m.x = pyo.Var(domain=pyo.Integers, bounds=(0, 5))
-    m.eta = pyo.Var(ctx.scenario_names, domain=pyo.NonNegativeReals)
-    m.obj = pyo.Objective(expr=2*m.x+sum(m.eta.values()))
-    return MasterDescriptor(m, {'ROOT:0': m.x}, dict(m.eta.items()),
-                            actual_cost=lambda: pyo.value(2*m.x))
+    m.obj = pyo.Objective(expr=2 * m.x)
+    return MasterModel(m, {'ROOT:0': m.x})
 
 
 class TestNeighborhood(unittest.TestCase):
@@ -216,13 +214,11 @@ class TestNeighborhood(unittest.TestCase):
     def test_feedback_refines_same_neighborhood_before_rotation(self):
         ctx = MasterBuildContext(('low',), tuple(f'ROOT:{i}' for i in range(4)),
                                  {'low': 0.}, (), True, 0.)
-        def create(ctx):
+        def create():
             m = pyo.ConcreteModel()
             m.x = pyo.Var(range(4), domain=pyo.Integers, bounds=(0, 5))
-            m.eta = pyo.Var(domain=pyo.NonNegativeReals)
-            m.obj = pyo.Objective(expr=sum(m.x.values())+m.eta)
-            return MasterDescriptor(m, dict(zip(ctx.variable_ids, m.x.values())), {'low': m.eta},
-                                    actual_cost=lambda: pyo.value(sum(m.x.values())))
+            m.obj = pyo.Objective(expr=sum(m.x.values()))
+            return MasterModel(m, dict(zip(ctx.variable_ids, m.x.values())))
         owner = LShapedNeighborhoodModel(ctx.scenario_names, ctx, 'test', master_creator=create,
             options={'neighborhood_strategy': 'rotation', 'root_solver': 'highs', 'neighborhood_free_fraction': .25,
                      'lp_max_iter': 0}, mpicomm=MPI.COMM_SELF)
@@ -552,14 +548,12 @@ class TestRelaxationNeighborhood(unittest.TestCase):
 
     def test_unchanged_lp_neighborhood_preserves_rins_and_cut_refinement(self):
         ctx = replace(context(), variable_ids=('ROOT:0', 'ROOT:1'))
-        def mixed_master(ctx):
+        def mixed_master():
             model = pyo.ConcreteModel()
             model.x = pyo.Var(domain=pyo.Integers, bounds=(0, 5))
             model.z = pyo.Var(bounds=(0, 5))
-            model.eta = pyo.Var(ctx.eta_ids, domain=pyo.NonNegativeReals)
-            model.obj = pyo.Objective(expr=2*model.x+model.z+sum(model.eta.values()))
-            return MasterDescriptor(model, dict(zip(ctx.variable_ids, (model.x, model.z))),
-                dict(model.eta.items()), actual_cost=lambda: pyo.value(2*model.x+model.z))
+            model.obj = pyo.Objective(expr=2 * model.x + model.z)
+            return MasterModel(model, dict(zip(ctx.variable_ids, (model.x, model.z))))
         owner = LShapedNeighborhoodModel(ctx.scenario_names, ctx, 'mixed',
             master_creator=mixed_master, options=dict(root_solver='highs',
                 neighborhood_strategy='rens_then_rins',
@@ -949,15 +943,22 @@ class TestRelaxationNeighborhood(unittest.TestCase):
 
 @unittest.skipUnless(MPI.COMM_WORLD.size in (3, 4), 'requires three or four ranks')
 class TestNeighborhoodMPI(unittest.TestCase):
-    def test_inferred_models_are_constructed_before_startup_waits(self):
+    def test_master_models_are_constructed_before_startup_waits(self):
+        from mpisppy.opt import lshaped_models
+        from mpisppy.utils.lshaped import master as master_module
         from mpisppy.utils.lshaped import prepare, startup
 
         comm = MPI.COMM_WORLD
         materialize = prepare._materialize_neighborhood_cylinders
         initialize = startup.initialize
-        for heuristics in range(min(2, comm.size-2)+1):
-            with self.subTest(neighborhoods=heuristics):
-                events, creations = [], []
+        finalize = master_module.finalize_master
+        for heuristics, custom in ((n, c) for n in range(min(2, comm.size-2)+1)
+                                   for c in (False, True)):
+            with self.subTest(neighborhoods=heuristics, custom=custom):
+                events, creations, master_creations = [], [], []
+                finalizations = []
+                is_master = comm.rank >= comm.size-heuristics-1
+                peers = comm.Split(0 if is_master else MPI.UNDEFINED, comm.rank)
 
                 class ObservedComm:
                     def __getattr__(self, name):
@@ -980,23 +981,48 @@ class TestNeighborhoodMPI(unittest.TestCase):
                     creations.append((name, tuple(events)))
                     return scenario(name)
 
+                def create_master(cost):
+                    master_creations.append(tuple(events))
+                    master = explicit()
+                    master.model.obj.set_value(cost*master.model.x)
+                    return master
+
+                def finalize_together(model, context):
+                    # All masters must enter their transformation before any
+                    # finishes; deferred heuristic finalization would time out.
+                    finalizations.append(True)
+                    request = peers.Ibarrier()
+                    deadline = time.monotonic()+10.
+                    while not request.Test():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError('Master finalization was serialized')
+                        time.sleep(.001)
+                    return finalize(model, context)
+
                 with patch.object(prepare, '_materialize_neighborhood_cylinders', observed_materialize), \
-                     patch.object(startup, 'initialize', observed_initialize):
+                     patch.object(startup, 'initialize', observed_initialize), \
+                     patch.object(master_module, 'finalize_master', finalize_together), \
+                     patch.object(lshaped_models, 'finalize_master', finalize_together):
                     result = solve_lshaped(('low', 'high'), create,
                         dict(root_solver='highs', sp_solver='highs',
                              neighborhood_master=bool(heuristics),
                              neighborhood_master_count=max(1, heuristics),
                              cut_group_threshold=0., cut_group_max_count=1,
                              synchronous_stabilization=False, presolve=True,
-                             lp_max_iter=2, max_iter=30, abs_gap=1e-7, rel_gap=0.))
+                             lp_max_iter=2, max_iter=30, abs_gap=1e-7, rel_gap=0.),
+                        master_creator=create_master if custom else None,
+                        master_creator_kwargs={'cost': 2.})
                 self.assertEqual(result.termination, 'optimal')
                 self.assertAlmostEqual(result.inner_bound, 6.25)
                 self.assertAlmostEqual(result.outer_bound, 6.25)
                 self.assertEqual(result.local_diagnostics['solution_grouping']['group_count'], 1)
-                # Every inferred master consumes its early model exactly once,
+                # Every master consumes its early model exactly once,
                 # even though grouping and presolve complete after construction.
-                if comm.rank >= comm.size-heuristics-1:
-                    self.assertEqual(creations, [('low', ())])
+                if is_master:
+                    self.assertEqual(creations, [] if custom else [('low', ())])
+                    self.assertEqual(master_creations, [()] if custom else [])
+                    self.assertEqual(len(finalizations), 1)
+                    peers.Free()
 
     def test_decayed_average_grouped_over_mpi(self):
         result = self.run_case(aggregation='single',

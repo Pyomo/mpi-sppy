@@ -392,7 +392,8 @@ class TestFixedAggregationMPI(unittest.TestCase):
                         result = solve_lshaped(NAMES, accounting_scenario,
                             self.options(cut_aggregation=mode, max_cuts_per_scenario=2, **extra),
                             scenario_creator_kwargs={'maximizing': maximizing},
-                            master_creator=explicit_master if explicit else None)
+                            master_creator=explicit_master if explicit else None,
+                            master_creator_kwargs=dict(maximizing=maximizing))
                         self.assertEqual(result.termination, 'optimal')
                         self.assertAlmostEqual(result.inner_bound, expected, places=6)
                         self.assertAlmostEqual(result.outer_bound, expected, places=6)

@@ -370,7 +370,8 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
                                   scenario_creator_kwargs=None, root_scenarios=(),
                                   master_creator=None, master_creator_kwargs=None,
                                   comm=None, run_id="synchronous-lshaped", incumbent_source=None,
-                                  extensions=None, extension_kwargs=None, scenario_denouement=None):
+                                  extensions=None, extension_kwargs=None, scenario_denouement=None,
+                                  _master_context_ready=None):
     """Collectively construct a two-cylinder synchronous L-shaped configuration.
 
     Every world rank calls this helper. The last rank owns the master; all
@@ -516,14 +517,18 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
                 master_owns_first_stage_constraints=options['master_owns_first_stage_constraints'])
         return metadata
     local_metadata = create_local()
-    # A nonembedded master otherwise has no construction work here. Build its
-    # inference scenario alongside the evaluators, keeping it out of recourse
-    # ownership and startup bound calculations.
+    # Construct each master's application models alongside the evaluators.
+    # Keep inference copies separate from owned scenarios used by startup LPs.
     master_input = {}
-    if rank == count-1 and not embedded and master_creator is None:
-        model = scenario_creator(names[0], **kwargs)
-        scenario_metadata(model, len(names))
-        master_input[names[0]] = model
+    master_model = None
+    if rank == count-1:
+        if master_creator is not None:
+            master_model = master_creator(**(master_creator_kwargs or {}))
+        else:
+            for name in embedded or names[:1]:
+                model = scenario_creator(name, **kwargs)
+                scenario_metadata(model, len(names))
+                master_input[name] = model
     # Share one coordinate schema, not an O(scenarios * coordinates) manifest
     # on every rank. Validate each scenario on its owner before compact gather.
     reference_rank = comm.allreduce(rank if names[0] in local_metadata else -1, op=MPI.MAX)
@@ -625,17 +630,21 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
             from mpisppy.utils.lshaped.protocol import fingerprint
             owner.identity = fingerprint(context, run_id)
     original_time_limit = options.get("time_limit")
+    master_data = None
     def build_startup_master(current_context):
-        # Embedded scenarios still participate in startup; inference needs
-        # separate models so it cannot mutate those owned scenarios.
+        nonlocal master_data
+        if master_data is not None:
+            return master_data
+        if _master_context_ready is not None:
+            _master_context_ready(current_context)
         from mpisppy.opt.lshaped_driver import MasterValidationCache
         temporary = LShapedMasterModel(names, current_context, run_id,
-            scenario_creator=scenario_creator if embedded else master_scenario,
-            scenario_creator_kwargs=kwargs if embedded else None,
+            scenario_creator=master_scenario, master_model=master_model,
             master_creator=master_creator, master_creator_kwargs=master_creator_kwargs,
             options=options, mpicomm=MPI.COMM_SELF)
         descriptor = temporary.prepare()
-        return dict(descriptor=descriptor, cache=MasterValidationCache(descriptor))
+        master_data = dict(descriptor=descriptor, cache=MasterValidationCache(descriptor))
+        return master_data
     if original_time_limit is not None:
         options["time_limit"] = max(0., original_time_limit - comm.allreduce(time.perf_counter() - owner.start_time, op=MPI.MAX))
     if options.get('startup_termination') == 'infeasible':
@@ -647,6 +656,9 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
         # Solution-based grouping resolves during startup, before pools,
         # aggregate rows, anchor costs, or either master are constructed.
         context = owner.context
+    # Early termination can bypass grouping and the normal context handoff.
+    if rank == count-1:
+        build_startup_master(context)
     owner.startup = startup
     owner.options.update(options)
     if owner.extensions is not None:
@@ -680,14 +692,14 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
                hub_kwargs={"options": transport}, rank_count=count-1)
     master = dict(spoke_class=LShapedMasterSpoke, opt_class=LShapedMasterModel,
                   opt_kwargs=dict(common, scenario_creator=master_scenario, initial_cuts=initial_cuts,
+                                  master_model=master_model,
                                   master_creator=master_creator,
                                   master_creator_kwargs=master_creator_kwargs,
                                   scenario_denouement=scenario_denouement,
                                   initial_incumbent=initial_incumbent, incumbent_source=incumbent_source,
                                   startup_anchor=(getattr(startup[0], 'startup_lp_anchor', None)
                                                   if startup is not None else None),
-                                  startup_reference_data=(getattr(startup[0], 'startup_reference_data', None)
-                                                          if startup is not None else None)),
+                                  startup_reference_data=master_data),
                   spoke_kwargs={"options": transport}, rank_count=1)
     return hub, [master]
 
@@ -738,21 +750,45 @@ def _materialize_neighborhood_cylinders(names, scenario_creator, options, scenar
         raise ValueError('L-shaped neighborhood configuration must agree across ranks')
     active = rank <= main_rank
     preparation_comm = comm.Split(0 if active else MPI.UNDEFINED, rank)
+    masters_comm = comm.Split(0 if rank >= main_rank else MPI.UNDEFINED, rank)
     representative_cache = {}
-    if not active and master_creator is None:
-        # Auxiliary ranks can construct their scenarios while the other ranks
-        # prepare and solve startup LPs. Grouping and bounds arrive afterward.
-        model = scenario_creator(names[0], **(scenario_kwargs or {}))
+    master_model = None
+    if not active:
+        # Auxiliary construction overlaps preparation and startup LPs.
+        if master_creator is not None:
+            master_model = master_creator(**(master_kwargs or {}))
+        else:
+            model = scenario_creator(names[0], **(scenario_kwargs or {}))
+            scenario_metadata(model, len(names))
+            representative_cache[names[0]] = model
+    def representative(name):
+        if name in representative_cache:
+            return representative_cache.pop(name)
+        model = scenario_creator(name, **(scenario_kwargs or {}))
         scenario_metadata(model, len(names))
-        representative_cache[names[0]] = model
+        return model
+
+    def publish_context(context):
+        masters_comm.bcast(context, root=0)
+
     prepared = (_materialize_lshaped_cylinders(
         names, scenario_creator, dict(options, neighborhood_master=False,
             max_cuts_per_scenario=options.get('max_cuts_per_scenario', 2)), scenario_kwargs,
         embedded, master_creator, master_kwargs, preparation_comm, run_id,
-        incumbent_source, extensions, extension_kwargs, scenario_denouement) if active else None)
-    # Join construction before sampling remaining budgets, so a slow auxiliary
-    # cannot receive a stale budget and extend its deadline.
-    masters_comm = comm.Split(0 if rank >= main_rank else MPI.UNDEFINED, rank)
+        incumbent_source, extensions, extension_kwargs, scenario_denouement,
+        _master_context_ready=publish_context) if active else None)
+    master_data = None
+    if not active:
+        context = masters_comm.bcast(None, root=0)
+        from mpisppy.opt.lshaped_driver import MasterValidationCache
+        temporary = LShapedNeighborhoodModel(names, context, run_id,
+            scenario_creator=representative, master_creator=master_creator,
+            master_creator_kwargs=master_kwargs, master_model=master_model,
+            options=options, mpicomm=MPI.COMM_SELF)
+        descriptor = temporary.prepare()
+        master_data = dict(descriptor=descriptor, cache=MasterValidationCache(descriptor))
+    # Account for the slowest construction/finalization before sampling budgets.
+    comm.Barrier()
     metadata = None
     if rank == main_rank:
         args = prepared[1][0]['opt_kwargs']
@@ -802,12 +838,6 @@ def _materialize_neighborhood_cylinders(names, scenario_creator, options, scenar
             hub_kwargs={'options': transport}, rank_count=main_rank)
         spokes = [dict(spoke_class=LShapedMasterSpoke, opt_class=LShapedMasterModel,
             opt_kwargs=dict(common), spoke_kwargs={'options': transport}, rank_count=1)]
-    def representative(name):
-        if name in representative_cache:
-            return representative_cache.pop(name)
-        model = scenario_creator(name, **(scenario_kwargs or {}))
-        scenario_metadata(model, len(names))
-        return model
     heuristic_options = dict(common['options'])
     heuristic_options['root_solver'] = options.get('neighborhood_solver', options['root_solver'])
     heuristic_options['root_solver_options'] = dict(
@@ -833,6 +863,8 @@ def _materialize_neighborhood_cylinders(names, scenario_creator, options, scenar
                 'neighborhood' if index == 1 else 'neighborhood_2')
         spokes.append(dict(spoke_class=cls, opt_class=LShapedNeighborhoodModel,
             opt_kwargs=dict(common, options=role_options, scenario_creator=representative,
+                master_model=master_model if rank == main_rank+index else None,
+                startup_reference_data=master_data if rank == main_rank+index else None,
                 master_creator=master_creator, master_creator_kwargs=master_kwargs, initial_cuts=initial_cuts),
             spoke_kwargs={'options': dict(spokes[0]['spoke_kwargs']['options'])}, rank_count=1))
     return hub, spokes

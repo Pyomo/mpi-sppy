@@ -8,7 +8,7 @@ import pyomo.environ as pyo
 
 from mpisppy import MPI
 from mpisppy.opt.lshaped import solve_lshaped
-from mpisppy.utils.lshaped.master import MasterDescriptor
+from mpisppy.utils.lshaped.master import MasterModel
 from mpisppy.utils.sputils import attach_root_node
 
 
@@ -27,22 +27,21 @@ def scenario(name, maximizing=False, constant_recourse=False, incomplete=False):
     return m
 
 
-def explicit(context):
+def explicit():
     m = pyo.ConcreteModel()
     m.x = pyo.Var(bounds=(0., 2.))
     m.z = pyo.Var(bounds=(0., 2.))
     m.link = pyo.Constraint(expr=m.z == m.x)
-    m.eta = pyo.Var(context.eta_ids, bounds=lambda m,s: (context.master_eta_lower_bounds[s], None))
     cost = .25*m.x + .5*m.z
-    m.obj = pyo.Objective(expr=cost + sum(m.eta.values()))
-    return MasterDescriptor(m, {'ROOT:0': m.x}, dict(m.eta.items()), actual_cost=lambda: pyo.value(cost))
+    m.obj = pyo.Objective(expr=cost)
+    return MasterModel(m, {'ROOT:0': m.x})
 
 
 @unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, 'requires three MPI ranks')
 class TestStabilizationMPI(unittest.TestCase):
     def test_callback_rejected_points_never_enter_hub_average(self):
-        def rejecting_master(context):
-            descriptor = explicit(context)
+        def rejecting_master():
+            descriptor = explicit()
             descriptor.validate_candidate = lambda: False
             return descriptor
         result = self.solve(('a', 'b'), scenario,

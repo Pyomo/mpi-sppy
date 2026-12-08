@@ -9,6 +9,8 @@ from mpisppy.utils.lshaped.master import (
     InferredMasterBuilder,
     MasterBuildContext,
     MasterDescriptor,
+    MasterModel,
+    finalize_master,
 )
 
 
@@ -48,6 +50,52 @@ class TestZeroProbabilityEmbedding(unittest.TestCase):
                     self.assertGreaterEqual(pyo.value(model.demand.body), pyo.value(model.demand.lower))
                     model.y.set_value(1.)
                 self.assertAlmostEqual(descriptor.actual_cost(), 3.)
+
+
+class TestMasterFinalization(unittest.TestCase):
+    def test_grouping_bounds_and_original_objective_sense(self):
+        for minimizing in (False, True):
+            with self.subTest(minimizing=minimizing):
+                model = pyo.ConcreteModel()
+                model.x = pyo.Var(domain=pyo.Integers, bounds=(0, 5), initialize=2.)
+                model.aux = pyo.Var(initialize=4.)
+                model.link = pyo.Constraint(expr=model.aux == 2*model.x)
+                model.obj = pyo.Objective(expr=3*model.x+model.aux,
+                    sense=pyo.minimize if minimizing else pyo.maximize)
+                application = MasterModel(model, {'ROOT:0': model.x})
+                ctx = MasterBuildContext(('a', 'b', 'c'), ('ROOT:0',),
+                    {'a': -3., 'b': 1., 'c': None}, (), minimizing, 0.,
+                    aggregation_groups=(('ab', ('a', 'b')), ('c', ('c',))),
+                    first_stage_bounds=((1., 4.),))
+                descriptor = finalize_master(application, ctx)
+                self.assertEqual(tuple(descriptor.eta_variables), ('ab', 'c'))
+                self.assertEqual(model.eta['ab'].bounds, (-2., None))
+                self.assertEqual(model.eta['c'].bounds, (None, None))
+                self.assertEqual(model.x.bounds, (1., 4.))
+                self.assertTrue(model.x.is_integer())
+                self.assertEqual(model.obj.sense, pyo.minimize)
+                model.eta['ab'].set_value(5.)
+                model.eta['c'].set_value(6.)
+                expected_cost = 10. if minimizing else -10.
+                self.assertEqual(descriptor.actual_cost(), expected_cost)
+                self.assertEqual(pyo.value(model.obj), expected_cost+11.)
+                model.eta['ab'].set_value(20.)
+                self.assertEqual(descriptor.actual_cost(), expected_cost)
+
+    def test_application_eta_name_is_preserved(self):
+        model = pyo.ConcreteModel()
+        model.eta = pyo.Var(initialize=2.)
+        model.obj = pyo.Objective(expr=model.eta)
+        ctx = MasterBuildContext(('a',), ('ROOT:0',), {'a': 0.}, (), True, 0.)
+        descriptor = finalize_master(MasterModel(model, {'ROOT:0': model.eta}), ctx)
+        self.assertIs(descriptor.first_stage_variables['ROOT:0'], model.eta)
+        self.assertIsNot(descriptor.eta_variables['a'], model.eta)
+        self.assertEqual(descriptor.actual_cost(), 2.)
+
+    def test_complete_descriptor_is_not_a_callback_result(self):
+        ctx = MasterBuildContext((), (), {}, (), True, 0.)
+        with self.assertRaisesRegex(TypeError, 'must return a MasterModel'):
+            finalize_master(MasterDescriptor(pyo.ConcreteModel(), {}, {}), ctx)
 
 
 class TestMasterCostContract(unittest.TestCase):

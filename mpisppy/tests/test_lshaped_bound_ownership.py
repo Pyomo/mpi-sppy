@@ -12,7 +12,11 @@ from mpisppy.opt.lshaped_models import LShapedMasterModel
 from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
 from mpisppy.utils.lshaped.data import EvaluationStatus
-from mpisppy.utils.lshaped.master import MasterBuildContext, MasterDescriptor
+from mpisppy.utils.lshaped.master import (
+    MasterBuildContext,
+    MasterDescriptor,
+    MasterModel,
+)
 from mpisppy.utils.lshaped.prepare import (
     intersect_first_stage_bounds,
     scenario_metadata,
@@ -206,14 +210,11 @@ class TestBoundOwnership(unittest.TestCase):
     def test_custom_master_gets_intersection_without_losing_tighter_bounds(self):
         context = MasterBuildContext(('a',), ('ROOT:0',), {'a': 0.}, (), True, 0.,
                                      first_stage_bounds=((.3, .8),))
-        def creator(ctx):
-            self.assertEqual(ctx.first_stage_bounds, ((.3, .8),))
+        def creator():
             model = pyo.ConcreteModel()
             model.policy = pyo.Var(bounds=(.4, .9))
-            model.eta = pyo.Var(bounds=(0, None))
-            model.obj = pyo.Objective(expr=model.policy + model.eta)
-            return MasterDescriptor(model, {'ROOT:0': model.policy}, {'a': model.eta},
-                                    actual_cost=lambda: pyo.value(model.policy))
+            model.obj = pyo.Objective(expr=model.policy)
+            return MasterModel(model, {'ROOT:0': model.policy})
         owner = LShapedMasterModel(('a',), context, 'bounds', master_creator=creator,
                                   options={'root_solver': 'highs'}, mpicomm=MPI.COMM_SELF)
         descriptor = owner.prepare()

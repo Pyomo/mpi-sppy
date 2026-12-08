@@ -25,7 +25,7 @@ from mpisppy.tests.test_lshaped_mpi import (
 )
 from mpisppy.tests.test_lshaped_startup import scenario as fractional_scenario
 from mpisppy.utils.lshaped.incumbent import IncumbentProposal
-from mpisppy.utils.lshaped.master import MasterDescriptor
+from mpisppy.utils.lshaped.master import MasterModel
 from mpisppy.utils.sputils import attach_root_node, write_nonant_tree_csv
 
 
@@ -40,25 +40,23 @@ def cutoff_scenario(name, constant=False):
     return model
 
 
-def constant_explicit_master(context):
+def constant_explicit_master():
     model = cutoff_scenario('only', constant=True)
-    return MasterDescriptor(model, {'ROOT:0': model.x}, {},
-        embedded_scenarios=context.embedded_scenarios, actual_cost=lambda: 5.,
+    return MasterModel(model, {'ROOT:0': model.x},
+        embedded_scenarios=('only',),
         scenario_solution_variables={'only': {'x': model.x, 'y': model.y}})
 
 
-def quadratic_explicit_master(context):
+def quadratic_explicit_master():
     # An equivalent QP representation of the original linear problem. HiGHS
     # supports this objective but not the quadratic row a cutoff would add.
     model = pyo.ConcreteModel()
     model.x = pyo.Var(bounds=(0, 3))
     model.z = pyo.Var(bounds=(0, 3))
     model.link = pyo.Constraint(expr=model.z == model.x)
-    model.eta = pyo.Var(bounds=(context.eta_lower_bounds['only'], None))
     cost = model.x + (model.x - model.z)**2
-    model.obj = pyo.Objective(expr=cost + model.eta)
-    return MasterDescriptor(model, {'ROOT:0': model.x}, {'only': model.eta},
-                            actual_cost=lambda: pyo.value(cost))
+    model.obj = pyo.Objective(expr=cost)
+    return MasterModel(model, {'ROOT:0': model.x})
 
 
 @unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, 'needs exactly three ranks')
@@ -107,7 +105,8 @@ class TestImportedIncumbents(unittest.TestCase):
         self.assertAlmostEqual(result.inner_bound, 15.25)
 
     def test_explicit_embedded_completion_and_retained_solutions(self):
-        result = self.imported(3., root_scenarios=('high',), master_creator=explicit_embedded_master)
+        result = self.imported(3., root_scenarios=('high',), master_creator=explicit_embedded_master,
+                               master_creator_kwargs=dict(embedded_scenarios=('high',)))
         self.assertEqual(result.incumbent_evaluations[0]['status'], 'accepted')
         self.assertAlmostEqual(result.inner_bound, 12.5)
         solutions = {s: values for group in MPI.COMM_WORLD.allgather(result.local_scenario_solutions)
