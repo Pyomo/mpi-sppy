@@ -145,7 +145,7 @@ class TestSynchronousLShaped(unittest.TestCase):
         kwargs = {"num_scens": len(names)}
         # Moving references exercise stabilization without requiring Ipopt.
         options = self.options(
-            valid_eta_lb={}, max_iter=50,
+            valid_eta_lb={}, max_iter=50, display_timing=True,
             stabilization_initial_reference="xbar",
             stabilization_initial_reference_weight=0.)
         result = solve_lshaped(names, farmer.scenario_creator, options,
@@ -164,6 +164,18 @@ class TestSynchronousLShaped(unittest.TestCase):
         for i, acreage in enumerate(result.first_stage):
             self.assertAlmostEqual(acreage, pyo.value(ef.ref_vars["ROOT", i]),
                                    delta=1e-5)
+
+    def test_timing_with_neighborhood_master(self):
+        result = solve_lshaped(NAMES, scenario,
+            self.options(display_timing=True, neighborhood_master=True,
+                         stabilization_initial_reference='xbar',
+                         stabilization_initial_reference_weight=0.))
+        ef = sputils.create_EF(NAMES, scenario)
+        pyo.SolverFactory('highs').solve(ef)
+        expected = pyo.value(sputils.find_active_objective(ef))
+        self.assertEqual(result.termination, 'optimal')
+        self.assertAlmostEqual(result.inner_bound, expected, places=6)
+        self.assertAlmostEqual(result.outer_bound, expected, places=6)
 
     def test_small_startup_feasibility_cut_matches_extensive_form(self):
         from mpisppy.tests.test_lshaped_startup import small_feasibility_scenario

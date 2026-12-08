@@ -1,5 +1,7 @@
 """SPOpt adoption and final-solve Benders certificates, without an MPI launcher."""
+import io
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import pyomo.environ as pyo
@@ -47,6 +49,17 @@ class TestLShapedSPOpt(unittest.TestCase):
         self.assertIs(owner.local_scenarios['low'], model)
         self.assertIs(model._mpisppy_data.nonant_indices['ROOT', 0], model.x)
         self.assertEqual(owner._rank_slices, [[0]])
+
+    def test_creation_timing_with_empty_and_nonempty_adopted_scenarios(self):
+        for names in ((), ('low',)):
+            with self.subTest(names=names):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    owner = SPOpt({'display_timing': True}, names, None,
+                        mpicomm=MPI.COMM_SELF,
+                        local_scenarios={name: lazy_scenario(name) for name in names})
+                self.assertTrue(owner.scenarios_constructed)
+                self.assertEqual('Scenario instance creation times:' in output.getvalue(), bool(names))
 
     def check_final_duals(self, solver_name, maximizing=False):
         model = lazy_scenario('low')

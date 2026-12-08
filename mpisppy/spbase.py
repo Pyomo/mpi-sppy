@@ -443,8 +443,9 @@ class SPBase:
             )
             if self.cylinder_rank == 0:
                 aict = [ict for l_ict in all_instance_creation_times for ict in l_ict]
-                print("Scenario instance creation times:")
-                print(f"\tmin={np.min(aict):4.2f} mean={np.mean(aict):4.2f} max={np.max(aict):4.2f}")
+                if aict:
+                    print("Scenario instance creation times:")
+                    print(f"\tmin={np.min(aict):4.2f} mean={np.mean(aict):4.2f} max={np.max(aict):4.2f}")
         self.scenarios_constructed = True
 
     def _attach_nonant_indices(self):
