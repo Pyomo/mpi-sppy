@@ -226,9 +226,9 @@ class TestFactoryWiring(unittest.TestCase):
 
     def test_max_solver_threads_does_not_leak(self):
         # The cap is a global layer like --solver-options, and the spoke takes
-        # none. Ipopt has no `threads` option and translate_solver_options has
-        # no mapping for it, so it would reach the solver verbatim and hard-fail
-        # the spoke's first solve -- taking the whole run with it.
+        # none. Ipopt has no `threads` option, so translate_solver_options
+        # raises on it and the spoke's first solve would fail -- taking the
+        # whole run with it.
         cfg = _cfg()
         cfg.max_solver_threads = 2
         options = _spoke_options(cfg)

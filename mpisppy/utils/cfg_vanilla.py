@@ -1401,8 +1401,8 @@ def certified_outer_bound_spoke(
     options.pop("presolve_options", None)
 
     # Nor the --max-solver-threads cap, for the same reason: Ipopt has no
-    # `threads` option and translate_solver_options has no mapping for it, so
-    # it would reach the solver verbatim and hard-fail the spoke's first solve.
+    # `threads` option, so translate_solver_options raises on it and the
+    # spoke's first solve would fail.
     # A spoke solver that does take a thread count gets one through
     # --certified-outer-bound-solver-options.
     apply_solver_specs("certified_outer_bound", certified_ob_spoke, cfg,
