@@ -28,7 +28,8 @@ one-sided RMA can cause heap violations and/or hangs preventing solver progress.
 On some HPC systems, this was intermittent and no runtime option/configuration
 was found as a workaround. The MPI Progress Thread (aka native progress worker)
 is a dedicated thread managed by mpi-sppy to handle asynchronous RMA progress
-reliably across different MPI runtimes. The native progress worker adds negligible
+reliably across different MPI runtimes. **Users who are on a shared memory system
+probably do not need this option.** The native progress worker adds negligible
 overhead but requires the worker to be compiled following the steps below.
 
 Installing the Native MPI progress worker
@@ -92,8 +93,8 @@ command (once mpi-sppy is installed it works from any directory):
 
 With ``MPISPPY_MPI_PROGRESS_THREAD`` unset or set to ``0``, this checks the MPI
 runtime's passive-target RMA progress. Set it to ``1`` to check the same operation with
-mpi-sppy's progress worker active while the target is idle. The worker can
-make the test pass even if the native runtime check fails.
+mpi-sppy's progress worker active while the target is idle. The worker might
+cause the test to pass if the native runtime check failed.
 
 If you don't see any error messages, you might have an MPI
 installation that will work well. Note that even if there is
