@@ -193,6 +193,9 @@ run_phase "test_reduced_costs_rho_bundles (serial)" \
 run_phase "test_bound_generators (serial)" \
     coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_bound_generators.py -v
 
+run_phase "test_spoke_constructors (serial)" \
+    coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_spoke_constructors.py -v
+
 run_phase "test_rho_deprecations (serial)" \
     coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_rho_deprecations.py -v
 

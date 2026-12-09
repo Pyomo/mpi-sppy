@@ -102,8 +102,10 @@ class _BoundSpoke(Spoke):
     """ A base class for bound spokes
     """
 
-    def __init__(self, spbase_object, fullcomm, strata_comm, cylinder_comm, options=None):
-        super().__init__(spbase_object, fullcomm, strata_comm, cylinder_comm, options)
+    def __init__(self, spbase_object, fullcomm, strata_comm, cylinder_comm,
+                 communicators, options=None):
+        super().__init__(spbase_object, fullcomm, strata_comm, cylinder_comm,
+                         communicators, options=options)
         if self.cylinder_rank == 0 and \
                 'trace_prefix' in spbase_object.options and \
                 spbase_object.options['trace_prefix'] is not None:
@@ -208,8 +210,10 @@ class InnerBoundSpoke(_BoundSpoke):
 
     converger_spoke_char = 'I'
 
-    def __init__(self, spbase_object, fullcomm, strata_comm, cylinder_comm, options=None):
-        super().__init__(spbase_object, fullcomm, strata_comm, cylinder_comm, options)
+    def __init__(self, spbase_object, fullcomm, strata_comm, cylinder_comm,
+                 communicators, options=None):
+        super().__init__(spbase_object, fullcomm, strata_comm, cylinder_comm,
+                         communicators, options=options)
         self.is_minimizing = self.opt.is_minimizing
         self.best_inner_bound = math.inf if self.is_minimizing else -math.inf
         self.solver_options = None # can be overwritten by derived classes

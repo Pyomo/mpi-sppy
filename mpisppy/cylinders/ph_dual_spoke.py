@@ -31,7 +31,7 @@ class _PHDualSpokeBase(Spoke, PHHub):
 
     def main(self):
         # setup, PH Iter0
-        smoothed = self.options.get('smoothed', 0)
+        smoothed = self.opt.options.get('smoothed', 0)
         attach_prox = True
         self.opt.PH_Prep(attach_prox=attach_prox, attach_smooth = smoothed)
         trivial_bound = self.opt.Iter0()
