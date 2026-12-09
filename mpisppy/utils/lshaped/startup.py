@@ -152,6 +152,7 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
             getattr(solve_owner.extobject, name)()
 
     if solve_owner is not None:
+        global_toc('L-shaped initialization: preparing wait-and-see LP solvers', comm.Get_rank() == 0)
         solve_owner._create_solvers()
     extension_hook('iter0_post_solver_creation')
     extension_hook('pre_solve_loop')
@@ -169,22 +170,28 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
             summaries[name] = (bound, values)
             local_solvers[name] = (solver, rows)
         return False
+    global_toc('L-shaped initialization: starting wait-and-see LP solves', comm.Get_rank() == 0)
     limited = solve_local()
     extension_hook('post_solve_loop')
     if comm.allreduce(expired(), op=MPI.LOR):
         options['startup_termination'] = 'time_limit'
+        global_toc('L-shaped wait-and-see LP solves: time limit reached', comm.Get_rank() == 0)
         return None, ()
     if comm.allreduce(any(entry[0] == math.inf for entry in summaries.values()), op=MPI.LOR):
         options['startup_termination'] = 'infeasible'
+        global_toc('L-shaped wait-and-see LP solves: infeasible scenario', comm.Get_rank() == 0)
         return None, ()
     if comm.allreduce(limited, op=MPI.LOR):
         options['startup_termination'] = 'recourse_limit'
+        global_toc('L-shaped wait-and-see LP solves: solver limit reached', comm.Get_rank() == 0)
         return None, ()
+    global_toc('L-shaped initialization: wait-and-see LP solves completed', comm.Get_rank() == 0)
     from mpisppy.utils.lshaped.grouping import (
         distributed_solution_groups,
         solution_grouping_requested,
     )
     if solution_grouping_requested(options):
+        global_toc('L-shaped initialization: starting solution grouping', comm.Get_rank() == 0)
         groups, diagnostics = distributed_solution_groups(
             comm, summaries, context, options)
         # Singleton groups need no aggregation: use the normal scenario-owned
@@ -304,6 +311,8 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
         return False
     # Grouping is now final. Release and finalize all masters while evaluator
     # ranks prepare recourse and generate their startup cuts.
+    global_toc('L-shaped initialization: finalizing masters and preparing recourse with initial cuts',
+               comm.Get_rank() == 0)
     if master_builder is not None and comm.Get_rank() == comm.Get_size()-1:
         master_builder(context)
     extension_hook('pre_solve_loop')
@@ -315,6 +324,8 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     if comm.allreduce(limited, op=MPI.LOR):
         options['startup_termination'] = 'recourse_limit'
         return None, ()
+    global_toc('L-shaped initialization: initial recourse evaluations completed',
+               comm.Get_rank() == 0)
     if anchor_costs is not None:
         root = comm.Get_size()-1
         totals = np.empty_like(anchor_costs) if comm.Get_rank() == root else None
@@ -329,6 +340,7 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
         def remaining_startup():
             return (None if options.get('time_limit') is None else
                     options['time_limit']-(time.monotonic()-started))
+        global_toc('Ipopt startup reference: starting', comm.Get_rank() == 0)
         reference_cuts, diagnostics = initialize_reference(
             comm, oracle, local_models, pools, context, xbar, options,
             master_builder, extension_hook, remaining_startup)
@@ -340,6 +352,7 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
                    comm.Get_rank() == 0)
         if comm.allreduce(expired(), op=MPI.LOR):
             options['startup_termination'] = 'time_limit'
+    global_toc('L-shaped initialization: collecting initial cuts for the master', comm.Get_rank() == 0)
     from mpisppy.utils.lshaped.numeric import NumericCodec, gather_numeric
     from mpisppy.utils.lshaped.protocol import transport_sizes
     codec = NumericCodec(context)
@@ -391,4 +404,5 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
         pool.mark_delivered(c.cut_id for c in cuts if c.scenario_id == name)
     if aggregation is not None:
         aggregation.mark_delivered()
+    global_toc('L-shaped initialization: initial cuts ready', comm.Get_rank() == comm.Get_size()-1)
     return (oracle, handles, local_models, pools), initial_cuts

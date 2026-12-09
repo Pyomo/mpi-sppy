@@ -508,6 +508,7 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
         s for i, s in enumerate(decomposed) if i % (count-1) == rank)
     cache = {}
 
+    global_toc('L-shaped initialization: constructing scenario and master models', rank == 0)
     def create_local():
         metadata = {}
         for name in local_names:
@@ -537,6 +538,7 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
                for s, m in local_metadata.items()}
     metadata = {s: m for group in comm.allgather(compact) for s, m in group.items()}
     metadata.update(local_metadata)
+    global_toc('L-shaped initialization: scenario models constructed; preparing scenario metadata', rank == 0)
 
     def validate_metadata():
         if not math.isclose(sum(m["probability"] for m in metadata.values()), 1., rel_tol=0, abs_tol=1e-10):
@@ -616,6 +618,7 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
     if owner.extensions is not None:
         owner.extobject.pre_iter0()
     if options.get('presolve', False) and options.get('startup_termination') != 'infeasible':
+        global_toc('L-shaped initialization: starting presolve', rank == 0)
         # Full original scenarios are still present, and pre_iter0 application
         # rows can participate. Presolve communicates detected infeasibility
         # as an algorithm result; other exceptions propagate to the MPI runner.
@@ -623,6 +626,7 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
             presolve_scenarios(owner, comm)
         except InfeasibleConstraintException:
             options['startup_termination'] = 'infeasible'
+        global_toc('L-shaped initialization: presolve finished', rank == 0)
         if options.get('startup_termination') != 'infeasible':
             first_stage_bounds = intersect_first_stage_bounds(comm, cache, len(reference['names']))
             context = replace(context, first_stage_bounds=first_stage_bounds)

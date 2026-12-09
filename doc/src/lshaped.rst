@@ -694,6 +694,12 @@ candidates retain their method as ``rens``, ``rins``, or ``local_search`` in
 the result's source diagnostics. These letters appear only on improving
 incumbent updates; the outer-bound marker remains unchanged.
 
+Initialization always reports compact ``global_toc`` milestones for model
+construction, wait-and-see LP setup and solves, initial recourse evaluation,
+and initial cut collection. Solution grouping and the Ipopt reference search
+also report when they start, when enabled. These messages do not require
+``--display-progress`` or ``--display-timing``.
+
 ``--display-progress`` adds master-solve and recourse-evaluation start messages,
 master solve outcomes, and a compact evaluation summary with phase, source,
 scenario outcomes, and selected optimality/feasibility cut counts. A current
