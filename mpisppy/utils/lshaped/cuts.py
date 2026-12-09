@@ -544,7 +544,7 @@ class StandardL1CutGenerator:
         problem still has multiple optima. This is an empirical convergence
         safeguard, not a dual-validity requirement or a numerical-error retry.
         Gurobi resets solution state directly; CPLEX/Xpress suppress advanced
-        starts for this logical solve, then restore configured basis handling.
+        starts for this logical solve only when no explicit basis option is set.
         """
         first_solve = data.l1_first_solve
         data.l1_first_solve = False
@@ -571,8 +571,14 @@ class StandardL1CutGenerator:
         else:
             yield
             return
-        had_option = key in solver.options
-        old_option = solver.options.get(key)
+        configured = dict(solver.options)
+        if self.solve_owner is not None:
+            configured.update(self.solve_owner.options.get('sp_solver_options') or {})
+            configured.update(self.solve_owner._effective_solver_options(
+                self.solve_owner._lshaped_iteration))
+        if any(option.lower() == key for option in configured):
+            yield
+            return
         model = data.subproblem
         old_override = getattr(model, '_lshaped_feasibility_solver_options', None)
         try:
@@ -582,10 +588,7 @@ class StandardL1CutGenerator:
             yield
         finally:
             model._lshaped_feasibility_solver_options = old_override
-            if had_option:
-                solver.options[key] = old_option
-            else:
-                solver.options.pop(key, None)
+            solver.options.pop(key, None)
             restore_native()
 
     def _get_l1_feasibility_problem(self, local_ndx, solver_name):

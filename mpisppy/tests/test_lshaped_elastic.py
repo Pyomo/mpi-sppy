@@ -2,9 +2,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pyomo.environ as pyo
+from pyomo.solvers.plugins.solvers.persistent_solver import PersistentSolver
 
 from mpisppy import MPI
 from mpisppy.extensions.extension import Extension
@@ -134,7 +136,7 @@ class TestInPlaceFeasibility(unittest.TestCase):
                         if isinstance(solver, PersistentSolver):
                             self.assertFalse(any(call.args[0] is m._mpisppy_l1_z for call in update.call_args_list))
 
-    def test_first_feasibility_restores_advanced_start_options(self):
+    def test_first_feasibility_respects_explicit_advanced_start_options(self):
         for name, key, configured in (('xpress_persistent', 'keepbasis', 1),
                                       ('cplex_persistent', 'advance', 2)):
             if not pyo.SolverFactory(name).available(exception_flag=False):
@@ -156,7 +158,7 @@ class TestInPlaceFeasibility(unittest.TestCase):
                     for cid, point in enumerate((0., 4.5, 0.)):
                         oracle.evaluate_scenario(0, cid, (point,))
                 self.assertEqual([(option, native) for feasibility, option, native in observed
-                                  if feasibility], [(0, 1 if key == 'keepbasis' else 0),
+                                  if feasibility], [(configured, configured),
                                                     (configured, configured)])
                 self.assertEqual(solver.options[key], configured)
 
@@ -175,6 +177,30 @@ class TestInPlaceFeasibility(unittest.TestCase):
             self.assertEqual(reset.call_count, 1)
             self.assertIs(data.l1_solver, data.solver)
 
+    def test_first_feasibility_respects_options_before_spopt_applies_them(self):
+        for name, key in (('xpress_persistent', 'keepbasis'), ('cplex_persistent', 'advance')):
+            for source in ('solver', 'flat', 'iteration'):
+                for spelling in (key, key.upper()):
+                    with self.subTest(solver=name, source=source, spelling=spelling):
+                        configured = {spelling: 1}
+                        solver = Mock(spec=PersistentSolver)
+                        solver.options = configured.copy() if source == 'solver' else {}
+                        solver._solver_model = Mock()
+                        owner = SimpleNamespace(
+                            options={'sp_solver_options': configured if source == 'flat' else {}},
+                            _lshaped_iteration=3,
+                            _effective_solver_options=Mock(return_value=(
+                                configured if source == 'iteration' else {})))
+                        oracle = StandardL1CutGenerator()
+                        oracle.solve_owner = owner
+                        data = SimpleNamespace(solver=solver, l1_first_solve=True,
+                                               subproblem=pyo.ConcreteModel())
+                        with oracle._first_feasibility_basis(data, name):
+                            self.assertEqual(solver.options, configured if source == 'solver' else {})
+                            self.assertFalse(hasattr(data.subproblem, '_lshaped_feasibility_solver_options'))
+                        owner._effective_solver_options.assert_called_once_with(3)
+                        self.assertFalse(data.l1_first_solve)
+
     def test_first_feasibility_error_restores_native_controls(self):
         for name, key in (('xpress_persistent', 'keepbasis'), ('cplex_persistent', 'advance')):
             if not pyo.SolverFactory(name).available(exception_flag=False):
@@ -191,11 +217,12 @@ class TestInPlaceFeasibility(unittest.TestCase):
                     if supplied:
                         solver.options[key] = 1
                     def fail(*args):
-                        self.assertEqual(solver.options[key], 0)
-                        if key == 'keepbasis':
-                            solver._solver_model.controls.keepbasis = 0
-                        else:
-                            solver._solver_model.parameters.advance.set(0)
+                        self.assertEqual(solver.options[key], 1 if supplied else 0)
+                        if not supplied:
+                            if key == 'keepbasis':
+                                solver._solver_model.controls.keepbasis = 0
+                            else:
+                                solver._solver_model.parameters.advance.set(0)
                         raise RuntimeError('solver failed')
                     with patch.object(oracle, '_solve_model', fail):
                         with self.assertRaisesRegex(RuntimeError, 'solver failed'):
@@ -206,7 +233,7 @@ class TestInPlaceFeasibility(unittest.TestCase):
                     native = (solver._solver_model.controls.keepbasis if key == 'keepbasis'
                               else solver._solver_model.parameters.advance.get())
                     self.assertEqual(native, old_native)
-                    self.assertIsNone(data.subproblem._lshaped_feasibility_solver_options)
+                    self.assertIsNone(getattr(data.subproblem, '_lshaped_feasibility_solver_options', None))
                     self.assertTrue(data.recourse_objective.active)
                     self.assertTrue(all(v.bounds == (0, 0)
                                        for v in data.subproblem._mpisppy_l1_corrections.values()))
@@ -369,7 +396,7 @@ class TestInPlaceFeasibility(unittest.TestCase):
                     self.assertAlmostEqual(result.cut.violation({'ROOT:0': 0.}, {}), 4.5)
                 if solver == 'cplex_persistent':
                     self.assertEqual([v for phase, v in owner.extobject.cplex_advance
-                                      if phase == 'feasibility'], [0, 2])
+                                      if phase == 'feasibility'], [2, 2])
                 self.assertGreater(m._mpisppy_l1_z.value, 0.)
                 self.assertTrue(owner.load_best_solution())
                 self.assertEqual(m._mpisppy_l1_z.value, 0.)

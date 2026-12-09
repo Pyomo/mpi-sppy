@@ -680,6 +680,9 @@ at most half the current global absolute gap, capped by its configured initial
 accuracy. As for the main master, the runtime gap override takes precedence
 over native gap controls. ``--lshaped-neighborhood-time-limit`` is unset by default. Xpress
 neighborhoods default to ``keepbasis=0``; explicit solver options override it.
+The first elastic feasibility solve disables basis reuse for Xpress/CPLEX only
+when no explicit ``keepbasis``/``advance`` option is set. Explicit settings,
+including active iteration layers, also apply to that first solve.
 ``--max-solver-threads`` caps all roles. ``--solver-log-dir`` records scenario and master solves;
 ``--hub-only-solver-logs`` excludes solves on the master rank.
 
