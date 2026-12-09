@@ -328,6 +328,12 @@ barrier pressure on bounds and inequality slacks; no explicit logarithms or
 additional constraint rows are needed. This is an approximate interior
 reference, not a core-point certificate.
 
+The first Ipopt proposal runs on the main master while evaluators prepare
+recourse models and evaluate the original xbar. Once both finish, evaluators
+check recourse at the proposed reference. Both evaluations are retained; later
+Ipopt proposals wait for any feasibility cuts from reference evaluation. The
+reference-search time budget includes the overlapping startup work.
+
 Policy variables start from xbar projected onto their bounds, with Ipopt's
 native bound push left intact; fixed variables remain fixed. Auxiliary variables
 with two finite bounds start at their midpoints. Two-sided policy coordinates use bound width as their distance scale;

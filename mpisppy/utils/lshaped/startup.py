@@ -313,16 +313,37 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     # ranks prepare recourse and generate their startup cuts.
     global_toc('L-shaped initialization: finalizing masters and preparing recourse with initial cuts',
                comm.Get_rank() == 0)
+    reference_requested = options.get('stabilization_initial_reference') in ('ipopt', 'center', 'proximity')
+    reference_started = time.monotonic() if reference_requested else None
+    initial_proposal = reference_data = None
+    def remaining_startup():
+        return (None if options.get('time_limit') is None else
+                options['time_limit']-(time.monotonic()-started))
     if master_builder is not None and comm.Get_rank() == comm.Get_size()-1:
-        master_builder(context)
+        reference_data = master_builder(context)
+        if reference_requested:
+            from mpisppy.utils.lshaped.interior import propose_reference
+            budget = options.get('stabilization_initial_reference_time_limit',
+                                 DEFAULTS['stabilization_initial_reference_time_limit'])
+            limits = [value for value in (remaining_startup(),
+                      None if budget is None else budget-(time.monotonic()-reference_started))
+                      if value is not None]
+            global_toc('Ipopt startup reference: starting first proposal alongside xbar evaluation', True)
+            initial_proposal = propose_reference(reference_data, xbar, options,
+                                                 min(limits) if limits else None)
+            global_toc('Ipopt startup reference: first proposal finished; awaiting xbar evaluations', True)
     extension_hook('pre_solve_loop')
     limited = prepare_local()
     extension_hook('post_solve_loop')
     if comm.allreduce(expired(), op=MPI.LOR):
         options['startup_termination'] = 'time_limit'
+        if reference_data is not None:
+            reference_data.pop('proposed_snapshot', None)
         return None, ()
     if comm.allreduce(limited, op=MPI.LOR):
         options['startup_termination'] = 'recourse_limit'
+        if reference_data is not None:
+            reference_data.pop('proposed_snapshot', None)
         return None, ()
     global_toc('L-shaped initialization: initial recourse evaluations completed',
                comm.Get_rank() == 0)
@@ -335,15 +356,13 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
             oracle.startup_lp_anchor = (xbar, context.aggregate_recourse_costs(dict(zip(decomposed, totals[:-1])))
                                         if totals[-1] == len(decomposed) else None)
     reference_cuts = ()
-    if options.get('stabilization_initial_reference') in ('ipopt', 'center', 'proximity'):
+    if reference_requested:
         from mpisppy.utils.lshaped.interior import initialize_reference
-        def remaining_startup():
-            return (None if options.get('time_limit') is None else
-                    options['time_limit']-(time.monotonic()-started))
-        global_toc('Ipopt startup reference: starting', comm.Get_rank() == 0)
+        global_toc('Ipopt startup reference: starting recourse certification', comm.Get_rank() == 0)
         reference_cuts, diagnostics = initialize_reference(
             comm, oracle, local_models, pools, context, xbar, options,
-            master_builder, extension_hook, remaining_startup)
+            master_builder, extension_hook, remaining_startup,
+            initial_proposal=initial_proposal, started=reference_started)
         options['_interior_reference'] = diagnostics
         global_toc(f"Ipopt startup reference: {diagnostics['status']}; "
                    f"{diagnostics['rounds']} rounds, {diagnostics['feasibility_cuts']} feasibility cuts; "

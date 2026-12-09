@@ -277,7 +277,8 @@ def reference_solve_budget(oracle, index, remaining):
 
 
 def initialize_reference(comm, oracle, local_models, pools, context, xbar, options,
-                         master_builder, hook, remaining_startup):
+                         master_builder, hook, remaining_startup, *,
+                         initial_proposal=None, started=None):
     """Separate recourse infeasibility until a reference is certified or time ends.
 
     Transfer at most one feasibility row per scenario per round, through the
@@ -290,7 +291,7 @@ def initialize_reference(comm, oracle, local_models, pools, context, xbar, optio
     from mpisppy.utils.lshaped.numeric import NumericCodec, gather_numeric
     from mpisppy.utils.lshaped.protocol import transport_sizes
 
-    started = time.monotonic()
+    started = time.monotonic() if started is None else started
     budget = options.get('stabilization_initial_reference_time_limit',
                          DEFAULTS['stabilization_initial_reference_time_limit'])
     def remaining():
@@ -331,15 +332,16 @@ def initialize_reference(comm, oracle, local_models, pools, context, xbar, optio
             install(codec.unpack_cuts(codec.merge_cut_packets(gathered, 0), candidate))
 
     try:
+        if master and (initial_proposal is not None or not expired()):
+            data = master_builder(context)
+            data['descriptor'].model._lshaped_reference_cuts = pyo.ConstraintList()
+            data['reference_cuts'] = {}
         while not comm.allreduce(expired(), op=MPI.LOR):
             def propose():
-                nonlocal data
                 if not master:
                     return None
-                if data is None:
-                    data = master_builder(context)
-                    data['descriptor'].model._lshaped_reference_cuts = pyo.ConstraintList()
-                    data['reference_cuts'] = {}
+                if rounds == 0 and initial_proposal is not None:
+                    return initial_proposal
                 return propose_reference(data, xbar, options, remaining())
             point, diagnostics = comm.bcast(propose(), root=root)
             rounds += 1
@@ -413,6 +415,15 @@ def initialize_reference(comm, oracle, local_models, pools, context, xbar, optio
                 diagnostics['status'] = 'no_progress'
                 break
         else:
+            if rounds == 0:
+                # The first proposal may already have run during xbar work.
+                # Preserve its diagnostics even if no certification can start.
+                proposed = comm.bcast(initial_proposal[1]
+                    if master and initial_proposal is not None else None, root=root)
+                if proposed is not None:
+                    diagnostics = dict(proposed)
+                    rounds = 1
+                    solve_seconds = diagnostics.get('seconds', 0.)
             diagnostics['status'] = 'time_limit'
     finally:
         if master and data is not None:

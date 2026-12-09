@@ -118,7 +118,12 @@ class TestStartup(unittest.TestCase):
                 metadata = {s: scenario_metadata(m, 2) for s, m in cache.items()}
                 context = MasterBuildContext(('a', 'b'), ('ROOT:0',),
                     {'a': None, 'b': None}, (), True, 0.)
-                options = {'sp_solver': 'highs', 'synchronous_stabilization': True}
+                options = {'sp_solver': 'highs', 'synchronous_stabilization': True,
+                           'stabilization_initial_reference': 'proximity'}
+                master_data = {}
+                def propose(data, *args):
+                    data['proposed_snapshot'] = object()
+                    return (2.25,), {'status': 'master_feasible'}
                 if phase == 'wait_and_see':
                     options['sp_solver_options'] = {'time_limit': 0., 'presolve': 'off'}
 
@@ -129,12 +134,15 @@ class TestStartup(unittest.TestCase):
                     return result
 
                 with patch('mpisppy.utils.lshaped.startup.full_scenario_lp',
-                           solve_then_limit_recourse):
+                           solve_then_limit_recourse), \
+                        patch('mpisppy.utils.lshaped.interior.propose_reference', propose):
                     state, cuts = initialize(comm, cache, metadata, context,
-                                             options, split_recourse)
+                                             options, split_recourse,
+                                             master_builder=lambda context: master_data)
                 self.assertIsNone(state)
                 self.assertEqual(cuts, ())
                 self.assertEqual(options['startup_termination'], 'recourse_limit')
+                self.assertNotIn('proposed_snapshot', master_data)
 
     def test_solver_accepted_scaled_rows_do_not_fail_startup(self):
         rng = np.random.default_rng(0)

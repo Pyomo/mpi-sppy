@@ -1,5 +1,6 @@
 """Optional interior startup references preserve master and bound semantics."""
 
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -408,6 +409,56 @@ class TestInteriorReference(unittest.TestCase):
 
 @unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, 'requires three ranks')
 class TestInteriorReferenceMPI(unittest.TestCase):
+    def test_first_proposal_overlaps_xbar_evaluation(self):
+        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
+            self.skipTest('Ipopt unavailable')
+        from mpisppy.opt.lshaped import solve_lshaped
+        from mpisppy.tests.test_lshaped_startup import scenario
+        from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
+        evaluate = StandardL1CutGenerator.evaluate_recourse
+        world = MPI.COMM_WORLD
+        for neighborhood in (False, True):
+            with self.subTest(neighborhood=neighborhood):
+                main_rank = 1 if neighborhood else 2
+                comm = world.Split(0 if world.rank <= main_rank else MPI.UNDEFINED, world.rank)
+                evaluations = []
+                def overlap():
+                    request = comm.Ibarrier()
+                    deadline = time.monotonic() + 10.
+                    while not request.Test():
+                        self.assertLess(time.monotonic(), deadline,
+                                        'Ipopt proposal did not overlap xbar evaluation')
+                        time.sleep(.001)
+                def propose(*args, **kwargs):
+                    overlap()
+                    return propose_reference(*args, **kwargs)
+                def recourse(oracle, index, candidate_id, values, **kwargs):
+                    if candidate_id == 0:
+                        if not evaluations:
+                            overlap()
+                        evaluations.append(kwargs.get('generate_cut', True))
+                    return evaluate(oracle, index, candidate_id, values, **kwargs)
+                try:
+                    with patch('mpisppy.utils.lshaped.interior.propose_reference',
+                               side_effect=propose) as proposal, \
+                            patch.object(StandardL1CutGenerator, 'evaluate_recourse', recourse):
+                        result = solve_lshaped(('a', 'b'), scenario, dict(
+                            root_solver='highs', sp_solver='highs', neighborhood_master=neighborhood,
+                            cut_group_max_count=1, max_iter=40, abs_gap=1e-6, rel_gap=0.))
+                    self.assertEqual(result.termination, 'optimal')
+                    self.assertAlmostEqual(result.inner_bound, 8.75)
+                    if world.rank == main_rank:
+                        self.assertEqual(proposal.call_count, 1)
+                        self.assertEqual(result.local_diagnostics['interior_reference']['status'], 'accepted')
+                    elif world.rank < main_rank:
+                        # Both xbar cuts and centered-point certification remain.
+                        self.assertIn(True, evaluations)
+                        self.assertIn(False, evaluations)
+                        self.assertEqual(evaluations, sorted(evaluations, reverse=True))
+                finally:
+                    if comm != MPI.COMM_NULL:
+                        comm.Free()
+
     def test_default_fixed_proximity_reference(self):
         self._check_fixed_reference(None)
 
@@ -643,6 +694,27 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
         self.assertTrue(cuts)
         self.assertNotIn('snapshot', oracle.startup_reference_data)
         self.assertIsNone(oracle.startup_lp_anchor[1])
+
+    def test_early_proposal_budget_includes_overlap_and_cleans_snapshot(self):
+        oracle, _, models, pools = self.state
+        data = self.builder(self.context)
+        data['proposed_snapshot'] = pyo.ComponentMap()
+        self.options['stabilization_initial_reference_time_limit'] = 1.
+        with patch('mpisppy.utils.lshaped.interior.time.monotonic', return_value=2.), \
+                patch('mpisppy.utils.lshaped.interior.propose_reference',
+                      side_effect=AssertionError('proposal repeated')), \
+                patch.object(oracle, 'evaluate_recourse', side_effect=AssertionError('expired evaluation')):
+            cuts, info = initialize_reference(MPI.COMM_SELF, oracle, models, pools, self.context,
+                (1.75,), self.options, lambda context: data, self.hooks.append, lambda: None,
+                initial_proposal=((2.5,), dict(status='master_feasible', seconds=.5)), started=0.)
+        self.assertEqual(info['status'], 'time_limit')
+        self.assertEqual(info['elapsed_seconds'], 2.)
+        self.assertEqual(info['seconds'], .5)
+        self.assertEqual(info['rounds'], 1)
+        self.assertEqual(cuts, ())
+        self.assertNotIn('proposed_snapshot', data)
+        self.assertNotIn('snapshot', data)
+        self.assertFalse(hasattr(data['descriptor'].model, '_lshaped_reference_cuts'))
 
     def test_solver_budget_restored_and_explicit_tighter_limit_respected(self):
         oracle = self.state[0]
