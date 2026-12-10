@@ -293,7 +293,7 @@ class TestEvaluationCompletion(unittest.TestCase):
 
     def receiver(self, completion_id=1):
         protocol = MasterSpokeProtocol()
-        protocol.opt = SimpleNamespace(context=context())
+        protocol.opt = SimpleNamespace(context=context(), options={})
         protocol.options = {}
         protocol.cylinder_rank = 0
         protocol.cylinder_comm = MPI.COMM_SELF
@@ -414,7 +414,7 @@ class TestEvaluationCompletion(unittest.TestCase):
 
     def test_next_candidate_waits_for_delayed_reply_ack(self):
         protocol = EvaluationHubProtocol()
-        protocol.opt = SimpleNamespace(context=context())
+        protocol.opt = SimpleNamespace(context=context(), options={})
         protocol.options = {}
         protocol.cylinder_rank = 0
         protocol.cylinder_comm = MPI.COMM_SELF

@@ -15,7 +15,7 @@ with ``python -m mpi4py`` so an uncaught exception terminates the entire job.
 
 import numpy as np
 
-from mpisppy import MPI
+from mpisppy import MPI, global_toc
 from mpisppy.cylinders.spcommunicator import RecvArray
 from mpisppy.cylinders.spwindow import Field
 from mpisppy.utils.lshaped.data import EvaluationStatus
@@ -461,6 +461,9 @@ class MasterSpokeProtocol(LShapedTransportMixin):
             if self.current_candidate is not None or candidate.candidate_id <= self._last_candidate_id:
                 raise LShapedProtocolError("Only one outstanding, increasing candidate ID is allowed")
             self.endpoint.queue(Field.LSHAPED_CANDIDATE, self.codec.pack_candidate(candidate))
+            if self.opt.options.get('display_progress', False) and candidate.phase != 'cut_refresh':
+                global_toc(f'L-shaped evaluation {candidate.candidate_id} '
+                           f'({candidate.phase}, {candidate.source}): submitted; awaiting recourse evaluation', True)
         self._on_leader(publish)
         self.current_candidate = candidate
         self._last_candidate_id = candidate.candidate_id

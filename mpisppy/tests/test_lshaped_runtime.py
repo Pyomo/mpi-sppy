@@ -296,7 +296,9 @@ class TestRuntimeMPI(unittest.TestCase):
                 self.assertEqual(termination_checks, list(range(1, wheel.spcomm.result['iterations']+1)))
             else:
                 self.assertEqual('L-shaped main master' in output.getvalue(), display_progress or display_timing)
-                self.assertEqual(': starting' in output.getvalue(), display_progress)
+                self.assertEqual('submitted; awaiting recourse evaluation' in output.getvalue(), display_progress)
+                self.assertEqual(any('L-shaped main master' in line and line.endswith(': starting')
+                                     for line in output.getvalue().splitlines()), display_progress)
                 self.assertEqual(len({identity for _, _, identity, _ in master_solves}), 1)
                 ordinary = [iteration for iteration, policy, _, auxiliary in master_solves
                             if not policy and not auxiliary]
