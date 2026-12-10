@@ -654,7 +654,9 @@ candidate eligibility, RENS rounding, and RINS agreement. Checks on constructed
 points use the separate ``--lshaped-feasibility-tolerance`` (default 1e-6).
 Master solver solutions use mpi-sppy's shared result validation. Variable-bound
 overshoots within the feasibility tolerance are clipped before candidate
-evaluation, without an additional row-feasibility scan.
+evaluation. Clipped points are checked against the original master rows;
+points that fail can still generate cuts but cannot become incumbents or
+stabilization references. Unmodified solver points are not rescanned.
 These controls do not change native solver options automatically.
 
 ``--lshaped-master-mipgap-ratio`` (default 0.5; zero disables) tightens the

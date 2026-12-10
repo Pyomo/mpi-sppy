@@ -58,6 +58,7 @@ class MasterOutcome:
     termination: str
     outer_bound: float | None
     has_primal: bool
+    point_feasible: bool = True
 
 
 class MasterValidationCache:
@@ -248,7 +249,9 @@ def solve_master(owner):
     validation.complete_unused_variables()
     tolerance = owner.options.get("feasibility_tolerance", 1e-6)
     # A tolerated bound overshoot can become a large infeasible recourse RHS.
-    # Clip to the bounds before evaluation without rescanning master rows.
+    # Clipped points can still generate cuts, but need original-row feasibility
+    # before serving as incumbents or stabilization references.
+    clipped = False
     for variable in validation.variables:
         if variable.fixed or variable.value is None:
             continue
@@ -256,12 +259,15 @@ def solve_master(owner):
         lower, upper = variable.bounds
         if lower is not None and 0 < lower-value <= tolerance:
             variable.set_value(lower, skip_validation=True)
+            clipped = True
         elif upper is not None and 0 < value-upper <= tolerance:
             variable.set_value(upper, skip_validation=True)
+            clipped = True
+    point_feasible = not clipped or validation.feasible(tolerance, check_integrality=False)
     objective = pyo.value(validation.objective)
     if bound is not None and bound > objective + tolerance * max(1., abs(objective)):
         raise RuntimeError("Master solver bound exceeds its primal objective")
-    return MasterOutcome(termination, bound, True)
+    return MasterOutcome(termination, bound, True, point_feasible)
 
 
 def _control_idle(comm):
@@ -280,14 +286,15 @@ def _master_candidate(owner, candidate_id, outcome, bound, *, phase, source, gen
     tolerance = owner.options.get("integrality_tolerance", 1e-5)
     eligible = all(abs(values[i] - round(values[i])) <= tolerance
                    for i in owner.options.get("original_integer_indices", ()))
-    eligible = eligible and owner.validation_cache.original_domains_feasible(tolerance)
+    eligible = (eligible and outcome.point_feasible
+                and owner.validation_cache.original_domains_feasible(tolerance))
     if descriptor.validate_candidate is not None:
         eligible = eligible and bool(descriptor.validate_candidate())
-    # Trust the solver's relaxed-feasibility result for reference eligibility.
+    # Trust unchanged solver points; modified points must pass original rows.
     # A custom callback may reject for reasons
     # other than integrality, or may not run for fractional points. Neither is
     # a certificate for a stabilization reference.
-    reference_eligible = descriptor.validate_candidate is None or eligible
+    reference_eligible = outcome.point_feasible and (descriptor.validate_candidate is None or eligible)
     return MasterCandidate(candidate_id, values,
         tuple(float(v.value) for v in descriptor.eta_variables.values()),
         phase=phase, master_cost=float(descriptor.actual_cost()), outer_bound=bound,

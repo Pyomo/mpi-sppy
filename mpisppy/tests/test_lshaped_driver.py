@@ -99,7 +99,7 @@ class TestMasterResult(unittest.TestCase):
                     self.assertEqual(candidate.outer_bound, -1.)
                     self.assertEqual(dict(owner.validation_cache.snapshot())['x'], expected)
 
-    def test_clipping_publishes_candidate_without_row_rescan_and_preserves_fixes(self):
+    def test_clipping_rejects_infeasible_incumbent_and_reference_without_stopping(self):
         owner, state, model = self.fake_owner(pyo.TerminationCondition.optimal, -1.)
         model.x.domain = pyo.Reals
         model.row.set_value(1e6*model.x + .691 == 0.)
@@ -109,15 +109,51 @@ class TestMasterResult(unittest.TestCase):
             load_vars=lambda: model.x.set_value(-6.91e-7, skip_validation=True))
         outcome = solve_master(owner)
         self.assertTrue(outcome.has_primal)
+        self.assertFalse(outcome.point_feasible)
         candidate = _master_candidate(owner, 1, outcome, outcome.outer_bound,
                                       phase='lp', source='master')
         self.assertEqual(candidate.values, (0.,))
+        self.assertFalse(candidate.incumbent_eligible)
+        self.assertFalse(candidate.reference_eligible)
+        self.assertTrue(candidate.generate_cuts)
+        self.assertEqual(candidate.outer_bound, -1.)
+        coordinator = Coordinator(SimpleNamespace(options={}, is_minimizing=True))
+        coordinator.certify(candidate, [ScenarioEvaluation('s', 1, EvaluationStatus.OPTIMAL, 'optimal', 1.)])
+        self.assertIsNone(coordinator.incumbent_id)
+        self.assertIsNone(coordinator.upper)
         self.assertEqual(model.x.value, 0.)
         # Explicit application fixes are not solver-generated overshoots.
         model.x.set_value(-6.91e-7, skip_validation=True)
         model.x.fix()
         self.assertTrue(solve_master(owner).has_primal)
         self.assertEqual(model.x.value, -6.91e-7)
+
+    def test_clipped_point_eligibility_stays_with_saved_solve(self):
+        owner, state, model = self.fake_owner(pyo.TerminationCondition.optimal, -1.)
+        model.x.domain = pyo.Reals
+        model.row.set_value(1e6*model.x + model.unused == 1.)
+        state.solve().solution.add().status = SolutionStatus.feasible
+        state.persistent = True
+        def load_bad():
+            model.x.set_value(-5e-7, skip_validation=True)
+            model.unused.set_value(1.5)
+        state.solver = SimpleNamespace(load_vars=load_bad)
+        rejected = solve_master(owner)
+        snapshot = owner.validation_cache.snapshot()
+        self.assertFalse(rejected.point_feasible)
+        state.solver.load_vars = lambda: (model.x.set_value(-5e-7, skip_validation=True),
+                                          model.unused.set_value(1.))
+        accepted = solve_master(owner)
+        self.assertTrue(accepted.point_feasible)
+        candidate = _master_candidate(owner, 2, accepted, -1., phase='lp', source='master')
+        self.assertTrue(candidate.incumbent_eligible)
+        self.assertTrue(candidate.reference_eligible)
+        # A prefetched solve must not overwrite the previous point's eligibility.
+        owner.validation_cache.restore(snapshot)
+        for source in ('master_evaluation', 'stabilized_master'):
+            candidate = _master_candidate(owner, 3, rejected, -1., phase='lp', source=source)
+            self.assertFalse(candidate.incumbent_eligible)
+            self.assertFalse(candidate.reference_eligible)
 
     def test_scaled_solver_primal_is_accepted_without_absolute_row_rescan(self):
         rng = np.random.default_rng(0)

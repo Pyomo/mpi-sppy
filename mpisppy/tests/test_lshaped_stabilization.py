@@ -9,6 +9,7 @@ import pyomo.environ as pyo
 
 from mpisppy import MPI
 from mpisppy.opt.lshaped_driver import (
+    MasterOutcome,
     _master_candidate,
     master_driver,
     solve_master,
@@ -164,6 +165,26 @@ class TestSynchronousStabilization(unittest.TestCase):
             unchecked = _master_candidate(owner, 3, outcome, None, phase='lp', source='master')
             callback.assert_not_called()
         self.assertFalse(unchecked.reference_eligible)
+
+    def test_trial_from_ineligible_clipped_point_cannot_update_average(self):
+        owner = self.owner(stabilization_reference='feasible_average')
+        stabilizer = SynchronousStabilizer(owner)
+        model = owner.descriptor.model
+        model.x.set_value(1.)
+        model.z.set_value(2.)
+        statuses = [dict(scenario_id='a', status='optimal', objective=0.)]
+        stabilizer.accept_evaluation(MasterCandidate(1, (1.,), (0.,), reference_eligible=True), statuses)
+        reference = stabilizer.reference.copy()
+        model.x.set_value(2.)
+        model.z.set_value(4.-2e-6)
+        outcome = MasterOutcome('optimal', 0., True, point_feasible=False)
+        self.assertTrue(stabilizer.apply(outcome))
+        trial = _master_candidate(owner, 2, outcome, 0., phase='lp', source=STABILIZED_SOURCE)
+        self.assertFalse(trial.incumbent_eligible)
+        self.assertFalse(trial.reference_eligible)
+        stabilizer.accept_evaluation(trial, statuses)
+        np.testing.assert_equal(stabilizer.reference, reference)
+        self.assertEqual(stabilizer.stats['average_points'], 1)
 
     def test_average_startup_waits_for_custom_candidate_validation(self):
         owner = self.owner(stabilization_reference='feasible_average')
@@ -545,7 +566,7 @@ class TestSynchronousStabilization(unittest.TestCase):
         self.assertTrue(s.apply(solve_master(owner)))
         self.assertAlmostEqual(owner.descriptor.model.x.value, .4)
         self.assertEqual(owner.descriptor.model.x.is_integer(), not lp_phase)
-        candidate = _master_candidate(owner, 2, SimpleNamespace(termination='optimal'),
+        candidate = _master_candidate(owner, 2, MasterOutcome('optimal', 0., True),
             0., phase='lp' if lp_phase else 'mip', source=STABILIZED_SOURCE)
         self.assertFalse(candidate.incumbent_eligible)
         self.assertTrue(candidate.reference_eligible)
