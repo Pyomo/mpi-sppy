@@ -248,6 +248,11 @@ def solve_master(owner):
         state.model.solutions.load_from(result)
     validation.complete_unused_variables()
     tolerance = owner.options.get("feasibility_tolerance", 1e-6)
+    # Compare the solver's bound with its own primal, before numerical cleanup
+    # changes the candidate. Candidate costs are evaluated after clipping.
+    objective = pyo.value(validation.objective)
+    if bound is not None and bound > objective + tolerance * max(1., abs(objective)):
+        raise RuntimeError("Master solver bound exceeds its primal objective")
     # A tolerated bound overshoot can become a large infeasible recourse RHS.
     # Clipped points can still generate cuts, but need original-row feasibility
     # before serving as incumbents or stabilization references.
@@ -264,9 +269,6 @@ def solve_master(owner):
             variable.set_value(upper, skip_validation=True)
             clipped = True
     point_feasible = not clipped or validation.feasible(tolerance, check_integrality=False)
-    objective = pyo.value(validation.objective)
-    if bound is not None and bound > objective + tolerance * max(1., abs(objective)):
-        raise RuntimeError("Master solver bound exceeds its primal objective")
     return MasterOutcome(termination, bound, True, point_feasible)
 
 

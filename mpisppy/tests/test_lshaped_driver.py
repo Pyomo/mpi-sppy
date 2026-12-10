@@ -99,6 +99,42 @@ class TestMasterResult(unittest.TestCase):
                     self.assertEqual(candidate.outer_bound, -1.)
                     self.assertEqual(dict(owner.validation_cache.snapshot())['x'], expected)
 
+    def test_solver_bound_uses_unclipped_primal_but_candidate_uses_clipped_cost(self):
+        for persistent in (False, True):
+            for value, coefficient, constant, expected in (
+                    (1.+5e-7, 1000., -900., 1.), (-5e-7, -1000., 100., 0.)):
+                with self.subTest(persistent=persistent, value=value):
+                    bound = coefficient*value + constant
+                    owner, state, model = self.fake_owner(pyo.TerminationCondition.optimal, bound)
+                    model.x.domain = pyo.Reals
+                    model.x.setub(1.)
+                    model.row.deactivate()
+                    model.obj.set_value(coefficient*model.x + constant)
+                    owner.descriptor.actual_cost = lambda: pyo.value(model.obj)
+                    state.solve().solution.add().status = SolutionStatus.feasible
+                    state.persistent = persistent
+                    def load(*args, **kwargs):
+                        model.x.set_value(value, skip_validation=True)
+                    state.solver = SimpleNamespace(load_vars=load)
+                    with patch.object(model.solutions, 'load_from', side_effect=load):
+                        outcome = solve_master(owner)
+                    self.assertTrue(outcome.has_primal)
+                    self.assertTrue(outcome.point_feasible)
+                    self.assertEqual(outcome.outer_bound, bound)
+                    candidate = _master_candidate(owner, 1, outcome, bound, phase='lp', source='master')
+                    self.assertEqual(candidate.values, (expected,))
+                    self.assertEqual(candidate.master_cost, 100.)
+                    self.assertGreater(bound-candidate.master_cost, 1e-6*abs(candidate.master_cost))
+
+    def test_bound_above_unclipped_primal_is_still_rejected(self):
+        owner, state, model = self.fake_owner(pyo.TerminationCondition.optimal, 4.)
+        state.solve().solution.add().status = SolutionStatus.feasible
+        state.persistent = True
+        state.solver = SimpleNamespace(
+            load_vars=lambda: model.x.set_value(3.+5e-7, skip_validation=True))
+        with self.assertRaisesRegex(RuntimeError, 'Master solver bound exceeds its primal objective'):
+            solve_master(owner)
+
     def test_clipping_rejects_infeasible_incumbent_and_reference_without_stopping(self):
         owner, state, model = self.fake_owner(pyo.TerminationCondition.optimal, -1.)
         model.x.domain = pyo.Reals
