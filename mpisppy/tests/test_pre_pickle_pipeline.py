@@ -489,6 +489,54 @@ class TestEndToEnd(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_write_lp_mps_files_with_bundles(self):
+        """--write-scenario-lp-mps-files-dir with proper bundles writes one
+        file set per bundle. Bundle nonant names differ across bundles, so
+        this needs the nonant-name check off, as the pickling path has."""
+        import json
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = os.path.join(tmpdir, "farmer_bundle_files")
+            python = sys.executable
+            try:
+                os.chdir(self._farmer_dir())
+                cmd = (
+                    f"{python} {python_args} -m mpisppy.generic_cylinders "
+                    f"--module-name farmer "
+                    f"--num-scens 6 --crops-mult 1 "
+                    f"--scenarios-per-bundle 3 --default-rho 1 "
+                    f"--write-scenario-lp-mps-files-dir {out_dir}"
+                )
+                ret = os.system(cmd)
+                self.assertEqual(ret, 0, f"Writing step failed: {cmd}")
+            finally:
+                os.chdir(cwd)
+            bundles = ("Bundle_0_2", "Bundle_3_5")
+            self.assertEqual(
+                sorted(os.listdir(out_dir)),
+                sorted(f"{b}{suffix}" for b in bundles
+                       for suffix in (".lp", ".mps", "_nonants.json",
+                                      "_rho.csv")))
+            nonant_lists = []
+            for b, first_scen in zip(bundles, ("scen0", "scen3")):
+                with open(os.path.join(out_dir, f"{b}_nonants.json")) as f:
+                    data = json.load(f)
+                self.assertEqual(data["scenarioData"]["name"], b)
+                self.assertAlmostEqual(data["scenarioData"]["scenProb"], 0.5)
+                nonants = data["treeData"]["nodes"]["ROOT"]["nonAnts"]
+                self.assertEqual(len(nonants), 3)
+                # The bundle's nonants are its first scenario's copies.
+                self.assertTrue(all(n.startswith(f"{first_scen}_")
+                                    for n in nonants), nonants)
+                with open(os.path.join(out_dir, f"{b}.mps")) as f:
+                    mps_text = f.read()
+                for n in nonants:
+                    self.assertIn(n, mps_text)
+                nonant_lists.append([n.split("_", 1)[1] for n in nonants])
+            # Same nonants in the same order in every bundle, so a W
+            # vector can be matched to them by position.
+            self.assertEqual(nonant_lists[0], nonant_lists[1])
+
 
 # ---------------------------------------------------------------------------
 

@@ -386,6 +386,10 @@ def write_scenario_lp_mps_files_only(module, cfg, scenario_creator,
         "verbose": cfg.verbose,
         "toc": cfg.get("toc", True),
     }
+    # Bundle nonant names differ across bundles (each EF prefixes them by
+    # scenario); generic_cylinders sets cfg.turn_off_names_check for that.
+    if cfg.get("turn_off_names_check"):
+        sp_options["turn_off_names_check"] = True
 
     sp = SPBase(
         options=sp_options,
