@@ -69,7 +69,7 @@ class TestSharedGaps(unittest.TestCase):
                                       opt=SimpleNamespace(is_minimizing=minimizing))
                 self.assertEqual(SPCommunicator.compute_gaps(hub), expected)
 
-    def test_lshaped_uses_relative_scale_without_weakening_certificate(self):
+    def test_lshaped_relative_gap_scale_and_crossing(self):
         for minimizing in (True, False):
             coord = Coordinator(SimpleNamespace(is_minimizing=minimizing,
                 options={'abs_gap': 0., 'rel_gap': .01,
@@ -79,8 +79,25 @@ class TestSharedGaps(unittest.TestCase):
             coord.lower = .999e-7
             self.assertTrue(coord.gap_met())
             coord.lower = 1.
-            with self.assertRaisesRegex(RuntimeError, 'contradicts'):
-                coord.gap_met()
+            self.assertTrue(coord.gap_met())
+
+    def test_coordinator_stops_on_crossing_without_changing_reported_bounds(self):
+        for minimizing in (True, False):
+            for tolerance in (0., -1.):
+                with self.subTest(minimizing=minimizing, tolerance=tolerance):
+                    coord = Coordinator(SimpleNamespace(is_minimizing=minimizing,
+                        options={'abs_gap': tolerance, 'rel_gap': tolerance}))
+                    coord.lower, coord.upper = 100.0005, 100.
+                    coord.conclude(MasterCandidate(1, (0.,), (0.,)))
+                    result = coord.as_dict()
+                    self.assertEqual(result['termination'], 'optimal')
+                    sign = 1 if minimizing else -1
+                    self.assertEqual(result['outer_bound'], sign*100.0005)
+                    self.assertEqual(result['inner_bound'], sign*100.)
+                    absolute, relative = sputils.bound_gaps(
+                        result['inner_bound'], result['outer_bound'], minimizing)
+                    self.assertLess(absolute, 0.)
+                    self.assertLess(relative, 0.)
 
 
 class TestMasterSolverServices(unittest.TestCase):

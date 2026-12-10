@@ -667,8 +667,9 @@ options. Without certified bounds, configured solve accuracy is retained.
 A MIP point with no violated cuts and an open gap gets one tighter retry
 before ``no_progress``. Neighborhood solve effort has its own controls.
 Negative global ``abs_gap`` and ``rel_gap`` values suppress stopping on
-nonnegative gaps without changing native solver MIP gaps. If bounds cross,
-a negative computed gap can still meet a configured tolerance and stop the hub.
+nonnegative gaps without changing native solver MIP gaps. A negative computed
+gap terminates the run even when gap tolerances are disabled. Reported bounds
+and signed gaps are preserved.
 
 Solver settings, limits and compatibility
 -----------------------------------------

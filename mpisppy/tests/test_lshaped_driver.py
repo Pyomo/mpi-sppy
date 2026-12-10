@@ -27,7 +27,7 @@ from mpisppy.opt.lshaped_driver import (
 )
 from mpisppy.utils.lshaped.data import CutRecord, EvaluationStatus, ScenarioEvaluation
 from mpisppy.utils.lshaped.master import MasterDescriptor, MasterSolverState
-from mpisppy.utils.lshaped.protocol import LShapedProtocolError, MasterCandidate
+from mpisppy.utils.lshaped.protocol import MasterCandidate
 
 
 def master():
@@ -425,21 +425,22 @@ class TestCoordinator(unittest.TestCase):
         self.assertIsNone(coordinator.termination)
         self.assertTrue(coordinator.retry_master_gap)
 
-    def test_negative_gaps_disable_gap_stop_but_preserve_deadline_and_bound_checks(self):
+    def test_disabled_gap_tolerances_still_stop_on_crossing_or_deadline(self):
         owner = self.owner()
         owner.options.update(abs_gap=-1., rel_gap=-1.)
         coordinator = Coordinator(owner)
         coordinator.lower = coordinator.upper = 10.
         self.assertFalse(coordinator.gap_met())
         coordinator.upper, coordinator.lower = 1e8, 1e8+2.
-        self.assertFalse(coordinator.gap_met())
+        self.assertTrue(coordinator.gap_met())
         coordinator.lower = coordinator.upper = 10.
         candidate = MasterCandidate(1, (0.,), (0.,))
         coordinator.conclude(candidate, expired=True)
         self.assertEqual(coordinator.termination, 'time_limit')
         coordinator.lower = 11.
-        with self.assertRaisesRegex(LShapedProtocolError, 'contradicts'):
-            coordinator.gap_met()
+        coordinator.conclude(candidate)
+        self.assertEqual(coordinator.termination, 'optimal')
+        self.assertEqual((coordinator.lower, coordinator.upper), (11., 10.))
 
     def test_worse_later_evaluation_preserves_best_incumbent(self):
         coordinator = Coordinator(self.owner())

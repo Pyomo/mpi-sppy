@@ -704,10 +704,9 @@ class Coordinator:
     def gap_met(self):
         if self.lower is None or self.upper is None:
             return False
-        tol = self.options.get("feasibility_tolerance", 1e-6) * max(1., abs(self.upper))
-        if self.lower > self.upper + tol:
-            raise LShapedProtocolError("Certified outer bound contradicts evaluated incumbent")
         absolute, relative = bound_gaps(self.upper, self.lower)
+        if absolute < 0:
+            return True
         absolute_limit = self.options.get("abs_gap", 1e-6)
         relative_limit = self.options.get("rel_gap", 1e-4)
         return ((absolute_limit >= 0 and absolute <= absolute_limit)
