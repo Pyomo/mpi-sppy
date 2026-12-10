@@ -524,8 +524,8 @@ Explicit incumbent MIP starts are opt-in for both the main and neighborhood
 masters: use ``--lshaped-incumbent-mip-start`` (Python option
 ``incumbent_mip_start=True``). The default is false: submitting the existing
 incumbent can concentrate MIP search near that policy and reduce the variety
-of cuts generated. Certified incumbent objective cutoffs remain independently
-controlled by ``--lshaped-incumbent-objective-cutoff`` (default true).
+of cuts generated. Masters remain free to explore policies worse than the
+current incumbent; incumbent updates do not add objective-cutoff constraints.
 This setting controls explicit MIP-start submission; persistent solver state
 and the initial LP phase retain their separate behavior.
 

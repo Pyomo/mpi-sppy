@@ -212,19 +212,6 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
             self.reset_neighborhood()
         return restart
 
-    def accept_incumbent_reference(self, incumbent):
-        previous = getattr(self, '_reference_incumbent_id', None)
-        super().accept_incumbent_reference(incumbent)
-        if (incumbent is not None and incumbent.candidate_id != previous
-                and self.options.get('incumbent_objective_cutoff', True)):
-            self._lp_dirty = True
-
-    def retain_incumbent(self, candidate, statuses, result):
-        super().retain_incumbent(candidate, statuses, result)
-        if (result['incumbent_id'] == candidate.candidate_id
-                and self.options.get('incumbent_objective_cutoff', True)):
-            self._lp_dirty = True
-
     def _solve_heuristic(self, kind):
         """Reject an unusable heuristic solve.
 

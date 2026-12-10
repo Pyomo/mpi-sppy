@@ -29,7 +29,7 @@ from mpisppy.utils.lshaped.master import MasterModel
 from mpisppy.utils.sputils import attach_root_node, write_nonant_tree_csv
 
 
-def cutoff_scenario(name, constant=False):
+def objective_scenario(name, constant=False):
     model = pyo.ConcreteModel()
     model.x = pyo.Var(bounds=(0, 3))
     model.y = pyo.Var(domain=pyo.NonNegativeReals)
@@ -41,15 +41,14 @@ def cutoff_scenario(name, constant=False):
 
 
 def constant_explicit_master():
-    model = cutoff_scenario('only', constant=True)
+    model = objective_scenario('only', constant=True)
     return MasterModel(model, {'ROOT:0': model.x},
         embedded_scenarios=('only',),
         scenario_solution_variables={'only': {'x': model.x, 'y': model.y}})
 
 
 def quadratic_explicit_master():
-    # An equivalent QP representation of the original linear problem. HiGHS
-    # supports this objective but not the quadratic row a cutoff would add.
+    # An equivalent QP representation of the original linear problem.
     model = pyo.ConcreteModel()
     model.x = pyo.Var(bounds=(0, 3))
     model.z = pyo.Var(bounds=(0, 3))
@@ -237,7 +236,7 @@ class TestImportedIncumbents(unittest.TestCase):
             solve_lshaped(NAMES, scenario, self.options(initial_solution_file=str(path)))
 
     def test_constant_explicit_objective_returns_certified_incumbent(self):
-        result = solve_lshaped(('only',), cutoff_scenario, self.options(),
+        result = solve_lshaped(('only',), objective_scenario, self.options(),
             scenario_creator_kwargs={'constant': True}, root_scenarios=('only',),
             master_creator=constant_explicit_master,
             incumbent_source=lambda: IncumbentProposal((3.,), source='constant'))
@@ -248,7 +247,7 @@ class TestImportedIncumbents(unittest.TestCase):
         self.assertEqual(result.first_stage, (3.,))
 
     def test_quadratic_explicit_objective_keeps_highs_qp_compatibility(self):
-        result = solve_lshaped(('only',), cutoff_scenario, self.options(),
+        result = solve_lshaped(('only',), objective_scenario, self.options(),
             master_creator=quadratic_explicit_master,
             incumbent_source=lambda: IncumbentProposal((3.,), source='quadratic'))
         self.assertEqual(result.incumbent_evaluations[0]['status'], 'accepted')

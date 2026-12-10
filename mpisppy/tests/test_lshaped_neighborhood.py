@@ -850,24 +850,44 @@ class TestRelaxationNeighborhood(unittest.TestCase):
             self.assertEqual(owner._relaxation_bounds(point, incumbent, True),
                              ((1, 1),) if tolerance == 1e-5 else (None,))
 
-    def test_incumbent_rebuild_can_reuse_lp_and_cutoff_invalidates_it(self):
-        owner = self.owner(incumbent_objective_cutoff=False)
+    def test_incumbent_rebuild_reuses_unchanged_lp(self):
+        owner = self.owner()
         owner._relaxation_bounds(None, None, False)
         incumbent = MasterCandidate(1, (4.,), (0., 0.), master_cost=8.)
         owner.accept_incumbent_reference(incumbent)
         owner.reset_neighborhood()
         self.assertEqual(owner._relaxation_bounds(None, incumbent, False), (None,))
         self.assertEqual(owner.lshaped_diagnostics['neighborhood']['lp_refreshes'], 1)
-        owner.options['incumbent_objective_cutoff'] = True
         owner.accept_incumbent_reference(replace(incumbent, candidate_id=3, values=(3.,), master_cost=6.))
-        self.assertTrue(owner._lp_dirty)
+        self.assertFalse(owner._lp_dirty)
+
+    def test_neighborhood_can_explore_a_point_worse_than_the_incumbent(self):
+        incumbent = MasterCandidate(1, (0.,), (2.25, 5.25), master_cost=0.)
+        point = MasterCandidate(2, (5.,), (0., 0.), phase='lp')
+        for solver in ('highs', 'xpress_persistent'):
+            if not pyo.SolverFactory(solver).available(exception_flag=False):
+                continue
+            for use_start in (False, True):
+                with self.subTest(solver=solver, use_start=use_start):
+                    owner = self.owner(solver=solver, neighborhood_strategy='rens',
+                                       incumbent_mip_start=use_start)
+                    model = owner.descriptor.model
+                    rows = tuple(model.component_data_objects(pyo.Constraint, active=True))
+                    owner.accept_reference(point, incumbent)
+                    self.assertEqual(tuple(model.component_data_objects(pyo.Constraint, active=True)), rows)
+                    self.assertEqual(bool(owner.prepare_solver().incumbent_values), use_start)
+                    candidate = owner.solve_neighborhood(point, incumbent, 3)
+                    self.assertIsNotNone(candidate)
+                    self.assertEqual(candidate.values, (5.,))
+                    self.assertGreater(candidate.master_cost, incumbent.master_cost + sum(incumbent.eta_values))
+                    self.assertTrue(candidate.incumbent_eligible)
 
     def test_external_incumbent_releases_rins_fixings_without_lp_refresh(self):
         owner = self.owner()
         incumbent = MasterCandidate(2, (0.,), (0., 0.), phase='incumbent')
         self.assertEqual(owner._relaxation_bounds(None, incumbent, False), ((0, 0),))
         owner.reset_neighborhood()
-        owner._lp_dirty = True  # New cutoff/cuts need not force an immediate LP.
+        owner._lp_dirty = True  # New cuts need not force an immediate LP.
         other = replace(incumbent, candidate_id=4, values=(4.,))
         self.assertEqual(owner._relaxation_bounds(None, other, False), (None,))
         self.assertEqual(owner.lshaped_diagnostics['neighborhood']['lp_refreshes'], 1)

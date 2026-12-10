@@ -556,7 +556,7 @@ class TestSynchronousStabilization(unittest.TestCase):
         s = SynchronousStabilizer(owner)
         before = tuple(v.value for v in s.variables)
         with patch.object(owner.solver_state, 'solve', side_effect=AssertionError('extra solve')), \
-             patch.object(owner.solver_state, 'set_incumbent', side_effect=AssertionError('fractional cutoff')), \
+             patch.object(owner.solver_state, 'set_incumbent', side_effect=AssertionError('fractional incumbent')), \
              patch.object(owner.descriptor.model, 'component_data_objects', side_effect=AssertionError('model walk')):
             s.initialize()
         self.assertEqual(tuple(v.value for v in s.variables), before)

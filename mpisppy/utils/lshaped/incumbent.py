@@ -98,17 +98,8 @@ def complete_policy(owner, proposal):
     state = owner.prepare_solver()
     was_lp = getattr(state, 'lp_phase', False)
     specs = tuple((v, v.fixed, v.value) for v in variables)
-    cutoff = state._objective_cutoff
-    cutoff_removed = False
     state.evaluating_policy = True
     try:
-        # A search cutoff must not classify a feasible but worse policy as
-        # infeasible. Evaluate proposals against the original problem.
-        if cutoff is not None:
-            if state.persistent:
-                state.solver.remove_constraint(cutoff)
-            cutoff.deactivate()
-            cutoff_removed = True
         if was_lp:
             state.finish_lp_phase()
         for variable, value in zip(variables, proposal.values):
@@ -141,8 +132,4 @@ def complete_policy(owner, proposal):
                 state.solver.update_var(variable)
         if was_lp:
             state.start_lp_phase()
-        if cutoff_removed:
-            cutoff.activate()
-            if state.persistent:
-                state.solver.add_constraint(cutoff)
         state.evaluating_policy = False

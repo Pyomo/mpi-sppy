@@ -447,7 +447,7 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
             raise ValueError('Removed L-shaped async options: ' + ', '.join(sorted(removed)))
         from mpisppy.utils.lshaped.stabilization import validate_stabilization_options
         validate_stabilization_options(options, embedded)
-        for key in ("incumbent_mip_start", "incumbent_objective_cutoff", 'evaluate_master_point'):
+        for key in ("incumbent_mip_start", 'evaluate_master_point'):
             if key in options and not isinstance(options[key], bool):
                 raise ValueError(f"{key} must be boolean")
         if incumbent_source is not None and not callable(incumbent_source):

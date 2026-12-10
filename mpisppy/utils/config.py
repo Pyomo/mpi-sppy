@@ -147,7 +147,6 @@ LSHAPED_OPTIONS = (
     ("master_mipgap_ratio", "Main MIP absolute tolerance as a fraction of the certified gap; zero disables", _finite_nonnegative_float, .5),
     ("initial_solution_file", "Initial first-stage solution CSV or NPY file", str, None),
     ("incumbent_mip_start", "Pass certified incumbents to both masters as MIP starts (opt-in)", bool, LSHAPED_DEFAULTS['incumbent_mip_start']),
-    ("incumbent_objective_cutoff", "Use certified incumbent objective cutoffs in the master", bool, True),
 )
 
 LSHAPED_PYTHON_OPTIONS = (

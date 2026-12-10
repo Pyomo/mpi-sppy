@@ -505,13 +505,6 @@ class MasterSolverState:
         self.last_result = None
         self.incumbent_values = ()
         self.evaluating_policy = False
-        self._objective_cutoff = None
-        # Classify once, before temporary policy fixing or LP relaxation.
-        # Constants need no cutoff; copying a non-affine objective into a row
-        # can require solver capabilities beyond those of the original master.
-        objective_expr = sputils.find_active_objective(self.model).expr
-        self._cutoff_objective_expr = (
-            objective_expr if pyo.polynomial_degree(objective_expr) == 1 else None)
         self.has_integers = any(v.is_integer() for v in self.model.component_data_objects(pyo.Var))
         self.model._lshaped_received_cuts = pyo.ConstraintList()
         if self.persistent:
@@ -544,21 +537,9 @@ class MasterSolverState:
                 self.solver.update_var(variable)
         self.lp_phase = False
 
-    def set_incumbent(self, values, objective, tolerance, use_start=False, use_cutoff=True):
-        """Retain a verified incumbent; add optional cutoff rows only if affine."""
+    def set_incumbent(self, values, use_start=False):
+        """Retain a verified incumbent as an optional solver start."""
         self.incumbent_values = tuple(values) if use_start else ()
-        if use_cutoff and self._cutoff_objective_expr is not None:
-            expr = self._cutoff_objective_expr
-            cutoff = objective + tolerance * max(1., abs(objective))
-            if self._objective_cutoff is None:
-                self.model._lshaped_incumbent_cutoff = pyo.Constraint(expr=expr <= cutoff)
-                self._objective_cutoff = self.model._lshaped_incumbent_cutoff
-            else:
-                if self.persistent:
-                    self.solver.remove_constraint(self._objective_cutoff)
-                self._objective_cutoff.set_value(expr <= cutoff)
-            if self.persistent:
-                self.solver.add_constraint(self._objective_cutoff)
 
     def effective_solver_options(self):
         options = dict(self.solver_options)

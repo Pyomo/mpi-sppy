@@ -164,17 +164,14 @@ class LShapedMasterBase(_ModelOwner):
             self.validation_cache.remove_cut(key)
 
     def accept_incumbent_reference(self, incumbent):
-        """A hub-certified policy can supply a partial start and a valid cutoff."""
+        """A hub-certified policy can supply an optional partial solver start."""
         if incumbent is None or incumbent.candidate_id == getattr(self, '_reference_incumbent_id', None):
             return
         self._reference_incumbent_id = incumbent.candidate_id
         values = (*zip(self.descriptor.first_stage_variables.values(), incumbent.values),
                   *zip(self.descriptor.eta_variables.values(), incumbent.eta_values))
         self.prepare_solver().set_incumbent(values,
-            incumbent.master_cost + sum(incumbent.eta_values),
-            self.options.get('feasibility_tolerance', 1e-6),
-            use_start=self.options.get('incumbent_mip_start', DEFAULTS['incumbent_mip_start']),
-            use_cutoff=self.options.get('incumbent_objective_cutoff', True))
+            use_start=self.options.get('incumbent_mip_start', DEFAULTS['incumbent_mip_start']))
 
     def retain_incumbent(self, candidate, statuses, result):
         if result['incumbent_id'] != candidate.candidate_id:
@@ -185,13 +182,9 @@ class LShapedMasterBase(_ModelOwner):
             variable.set_value(value)
         self.best_master_solution = self.validation_cache.snapshot()
         self.best_candidate_id = candidate.candidate_id
-        objective = result['inner_bound']
         self.prepare_solver().set_incumbent(
             ((self.validation_cache.by_cuid[name], value) for name, value in self.best_master_solution),
-            objective if self.is_minimizing else -objective,
-            self.options.get('feasibility_tolerance', 1e-6),
-            use_start=self.options.get('incumbent_mip_start', DEFAULTS['incumbent_mip_start']),
-            use_cutoff=self.options.get('incumbent_objective_cutoff', True))
+            use_start=self.options.get('incumbent_mip_start', DEFAULTS['incumbent_mip_start']))
 
     def solution_writer_for(self, winner_index):
         return self if winner_index == 0 and self.context.embedded_scenarios else None

@@ -107,14 +107,14 @@ class TestPolicyCompletion(unittest.TestCase):
         with self.assertRaisesRegex(LShapedProtocolError, 'global outer bound'):
             MasterCandidate(1, (1.,), (), phase='incumbent', outer_bound=10.).validate(context)
 
-    def test_search_cutoff_does_not_reject_a_worse_feasible_policy(self):
+    def test_incumbent_start_does_not_reject_a_worse_feasible_policy(self):
         owner, state, m = self.owner()
-        state.set_incumbent((), 0., 1e-6)
+        state.set_incumbent(((m.x, 0.), (m.aux, 0.)), use_start=True)
         outcome, reason = complete_policy(owner, IncumbentProposal((2.,)))
         self.assertIsNone(reason)
         self.assertTrue(outcome.has_primal)
         self.assertEqual(m.aux.value, 1.)
-        self.assertTrue(state._objective_cutoff.active)
+        self.assertEqual(len(state.incumbent_values), 2)
         self.assertTrue(state.lp_phase)
 
     def test_original_master_constraints_reject_policy(self):
