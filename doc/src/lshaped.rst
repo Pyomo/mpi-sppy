@@ -303,6 +303,14 @@ recovery rounds still use ordinary separation. Aggregated masters have one
 eta per group; explicit-master callbacks use ``context.eta_ids`` and
 ``context.master_eta_lower_bounds`` for their eta variables. The underlying
 scenario lower-bound inputs remain probability-weighted and scenario-indexed.
+
+When the hub receives a main candidate, it publishes any improved certified
+master bound and checks the gap against the retained incumbent before starting
+recourse. If the gap is met, pending evaluations are skipped and the retained
+incumbent is returned. Bound updates can therefore appear before the associated
+recourse evaluation finishes; the iteration count still tracks evaluated main
+rounds.
+
 The
 ``--lshaped-stabilization-adaptive-alpha`` flag adapts the trial weight between
 existing separation rounds without additional recourse solves; it defaults on.

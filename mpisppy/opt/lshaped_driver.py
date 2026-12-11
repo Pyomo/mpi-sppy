@@ -998,6 +998,21 @@ def hub_driver(hub):
                 if pending[i] is not None:
                     raise LShapedProtocolError('Multiple pending candidates from one master')
                 pending[i] = candidate
+                if not i and candidate.outer_bound is not None:
+                    if candidate.candidate_id % len(channels) != 0:
+                        raise LShapedProtocolError('Candidate ID does not belong to its master')
+                    # The solve certifies this bound independently of recourse
+                    # at its trial point. Publish it and test the retained
+                    # incumbent before starting any more evaluations.
+                    previous_bound = coordinator.lower
+                    coordinator.update_bound(candidate.outer_bound)
+                    if coordinator.lower != previous_bound:
+                        _publish_bounds(hub, coordinator)
+                        hub.send_boundsout()
+                        if hub.global_rank == 0:
+                            hub.screen_trace()
+                    if coordinator.gap_met():
+                        coordinator.termination = 'optimal'
             for control in channel.take_controls():
                 kind = control.get('kind')
                 if i and control.get('outer_bound') is not None:

@@ -287,7 +287,11 @@ class TestRuntimeMPI(unittest.TestCase):
                     self.assertEqual(traces[0], 0)
                     self.assertEqual(traces[-1], wheel.spcomm.result['iterations'])
                     self.assertTrue(set(range(wheel.spcomm.result['iterations']+1)) <= set(traces))
-                    self.assertLessEqual(len(traces), len(owner._evaluation_ids) + 2)
+                    # Improved master bounds can print before recourse, even
+                    # when gap closure skips that candidate's evaluation.
+                    bound_updates = sum(trace_bounds[index][1] != trace_bounds[index-1][1]
+                                        for index in range(1, len(traces)-1))
+                    self.assertLessEqual(len(traces), len(owner._evaluation_ids) + bound_updates + 2)
                     # Initial and final reporting always print. Other repeated iteration
                     # numbers require an improved primal or dual bound.
                     for index in range(1, len(traces)-1):

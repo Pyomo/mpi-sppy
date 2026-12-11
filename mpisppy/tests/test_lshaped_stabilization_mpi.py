@@ -111,6 +111,39 @@ class TestStabilizationMPI(unittest.TestCase):
         if MPI.COMM_WORLD.Get_rank() == 2:
             self.assertGreater(result.local_diagnostics['synchronous_stabilization']['separation_rounds'], 0)
 
+    def test_closing_master_bound_stops_before_recourse_and_keeps_incumbent(self):
+        from mpisppy.cylinders.lshaped_transport import MasterSpokeProtocol
+        from mpisppy.opt.lshaped_models import LShapedEvaluatorModel
+        publish, evaluate = MasterSpokeProtocol.publish_candidate, LShapedEvaluatorModel.evaluate_local
+        for maximizing in (False, True):
+            with self.subTest(maximizing=maximizing):
+                optimum = -1.25 if maximizing else 1.25
+                closing, evaluated = [], []
+
+                def publishing(channel, candidate):
+                    if candidate.outer_bound is not None and abs(candidate.outer_bound-optimum) <= 1e-7:
+                        closing.append(candidate.candidate_id)
+                    return publish(channel, candidate)
+
+                def evaluating(owner, candidate, **kwargs):
+                    evaluated.append(candidate.candidate_id)
+                    if candidate.outer_bound is not None:
+                        self.assertGreater(abs(candidate.outer_bound-optimum), 1e-7,
+                                           'Closing master bound unnecessarily triggered recourse')
+                    return evaluate(owner, candidate, **kwargs)
+
+                with patch.object(MasterSpokeProtocol, 'publish_candidate', publishing), \
+                     patch.object(LShapedEvaluatorModel, 'evaluate_local', evaluating):
+                    result = self.solve(('a', 'b'), scenario,
+                        self.options(payload_words=8, control_payload_words=8, time_limit=15),
+                        seed=(1.,), scenario_creator_kwargs=dict(maximizing=maximizing))
+                self.check_snapshots(result, optimum)
+                self.assertEqual(result.first_stage, (1.,))
+                reports = MPI.COMM_WORLD.allgather((closing, evaluated))
+                self.assertTrue(reports[2][0], 'No gap-closing bound was submitted')
+                for _, evaluated_ids in reports[:2]:
+                    self.assertTrue(set(reports[2][0]).isdisjoint(evaluated_ids))
+
     def test_iteration_limit_retains_trial_point_and_its_true_cost(self):
         options = self.options()
         options['max_iter'] = 1
