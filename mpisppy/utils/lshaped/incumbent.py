@@ -98,11 +98,16 @@ def complete_policy(owner, proposal):
     state = owner.prepare_solver()
     was_lp = getattr(state, 'lp_phase', False)
     specs = tuple((v, v.fixed, v.value) for v in variables)
+    # Resolve tolerated differences from original fixes before completing the
+    # remaining decisions. Restoring a different fixed value after the solve
+    # could otherwise invalidate auxiliary or embedded scenario constraints.
+    completion_values = tuple(original if fixed else proposed
+                              for (_, fixed, original), proposed in zip(specs, proposal.values))
     state.evaluating_policy = True
     try:
         if was_lp:
             state.finish_lp_phase()
-        for variable, value in zip(variables, proposal.values):
+        for variable, value in zip(variables, completion_values):
             variable.fix(value)
             if state.persistent:
                 state.solver.update_var(variable)
@@ -119,7 +124,7 @@ def complete_policy(owner, proposal):
         if not owner.validation_cache.original_domains_feasible(integrality_tolerance):
             return None, 'original_integrality'
         if any(v.value is None or abs(v.value - x) > tolerance
-               for v, x in zip(variables, proposal.values)):
+               for v, x in zip(variables, completion_values)):
             raise RuntimeError('Candidate completion changed the proposed first-stage policy')
         return outcome, None
     finally:

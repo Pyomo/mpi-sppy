@@ -58,6 +58,19 @@ def quadratic_explicit_master():
     return MasterModel(model, {'ROOT:0': model.x})
 
 
+def fixed_policy_scenario(name, maximizing=False):
+    model = pyo.ConcreteModel()
+    model.x = pyo.Var(bounds=(0, 1), initialize=0.)
+    model.x.fix()
+    model.y = pyo.Var(bounds=(-1000, 1000))
+    model.link = pyo.Constraint(expr=model.y == -1e9*model.x)
+    model.obj = pyo.Objective(expr=-model.y if maximizing else model.y,
+                              sense=pyo.maximize if maximizing else pyo.minimize)
+    model._mpisppy_probability = .5
+    attach_root_node(model, 0., [model.x])
+    return model
+
+
 @unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, 'needs exactly three ranks')
 class TestImportedIncumbents(unittest.TestCase):
     def options(self, **kwargs):
@@ -114,6 +127,35 @@ class TestImportedIncumbents(unittest.TestCase):
         for name, values in solutions.items():
             self.assertEqual(values['x'], 0.)
             self.assertEqual(values['y'], 1. if name == 'low' else 3.)
+
+    def test_tolerated_import_preserves_original_fix_and_embedded_feasibility(self):
+        for maximizing in (False, True):
+            with self.subTest(maximizing=maximizing):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(MPI.COMM_WORLD.bcast(str(Path(directory)/'policy.csv'), root=2))
+                    if MPI.COMM_WORLD.rank == 2:
+                        write_nonant_tree_csv(path, {'ROOT': [('x', 5e-7)]})
+                    result = solve_lshaped(('a', 'b'), fixed_policy_scenario,
+                        self.options(initial_solution_file=str(path), synchronous_stabilization=False),
+                        root_scenarios=('a',), scenario_creator_kwargs=dict(maximizing=maximizing))
+                self.assertEqual(result.termination, 'optimal')
+                self.assertEqual(result.first_stage, (0.,))
+                self.assertAlmostEqual(result.inner_bound, 0.)
+                self.assertAlmostEqual(result.outer_bound, 0.)
+                self.assertEqual(result.incumbent_evaluations[0]['status'], 'accepted')
+                self.assertAlmostEqual(result.incumbent_evaluations[0]['objective'], 0.)
+                solutions = {name: values for group in MPI.COMM_WORLD.allgather(result.local_scenario_solutions)
+                             for name, values in group.items()}
+                self.assertEqual(set(solutions), {'a', 'b'})
+                objective = 0.
+                for name, values in solutions.items():
+                    original = fixed_policy_scenario(name, maximizing=maximizing)
+                    for key, value in values.items():
+                        original.find_component(key).set_value(value)
+                    self.assertEqual(original.x.value, 0.)
+                    self.assertAlmostEqual(pyo.value(original.link.body), 0.)
+                    objective += .5*pyo.value(original.obj)
+                self.assertAlmostEqual(objective, result.inner_bound)
 
     def test_numeric_provider_runs_only_on_master(self):
         calls = []

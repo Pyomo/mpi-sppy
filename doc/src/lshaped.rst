@@ -541,7 +541,10 @@ Application contracts and presolve
 -----------------------------------
 
 ``--lshaped-initial-solution-file`` imports
-a first-stage policy. Standard wheel solution writers and application writer
+a first-stage policy. Imported policies preserve originally fixed master values:
+differences within ``feasibility_tolerance`` use the original fixed value before
+completing auxiliary and embedded decisions; larger differences are rejected.
+Standard wheel solution writers and application writer
 callbacks use the retained certified incumbent, including distributed embedded
 scenario output. ``--presolve`` runs mpi-sppy's distributed FBBT before startup
 solves. Its standard ``--obbt``, ``--full-obbt``, ``--obbt-solver``, and

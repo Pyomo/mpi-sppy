@@ -102,6 +102,43 @@ class TestPolicyCompletion(unittest.TestCase):
         self.assertTrue(state.lp_phase)
         self.assertFalse(state.evaluating_policy)
 
+    def test_tolerated_fixed_value_difference_is_resolved_before_completion(self):
+        for lp_phase in (False, True):
+            for difference in (-5e-7, 0., 5e-7, 2e-6):
+                with self.subTest(lp_phase=lp_phase, difference=difference):
+                    model = pyo.ConcreteModel()
+                    model.x = pyo.Var(domain=pyo.Integers, bounds=(0, 2), initialize=1.)
+                    model.x.fix()
+                    model.w = pyo.Var(bounds=(0, 2))
+                    model.y = pyo.Var(bounds=(-1000, 1000))
+                    model.link = pyo.Constraint(expr=model.y == -1e9*(model.x-1) + 3*model.w)
+                    model.obj = pyo.Objective(expr=model.y)
+                    descriptor = MasterDescriptor(model, {'ROOT:0': model.x, 'ROOT:1': model.w}, {},
+                                                  actual_cost=lambda: pyo.value(model.obj))
+                    state = MasterSolverState(descriptor, 'highs')
+                    owner = SimpleNamespace(descriptor=descriptor, options={'original_integer_indices': (0,)},
+                        validation_cache=MasterValidationCache(descriptor), prepare_solver=lambda: state)
+                    if lp_phase:
+                        state.start_lp_phase()
+                    proposal = IncumbentProposal((1.+difference, .25))
+                    with patch.object(state, 'solve', wraps=state.solve) as solve:
+                        outcome, reason = complete_policy(owner, proposal)
+                    self.assertTrue(model.x.fixed)
+                    self.assertEqual(model.x.value, 1.)
+                    self.assertFalse(model.w.fixed)
+                    self.assertEqual(getattr(state, 'lp_phase', False), lp_phase)
+                    self.assertFalse(state.evaluating_policy)
+                    if difference > 1e-6:
+                        self.assertEqual(reason, 'original_domain_or_fix')
+                        solve.assert_not_called()
+                    else:
+                        self.assertIsNone(reason)
+                        self.assertTrue(outcome.has_primal)
+                        self.assertEqual(model.w.value, .25)
+                        self.assertAlmostEqual(model.y.value, .75)
+                        self.assertAlmostEqual(pyo.value(model.link.body), 0.)
+                        self.assertTrue(owner.validation_cache.feasible(1e-6))
+
     def test_proposal_bound_cannot_be_published_as_global(self):
         context = SimpleNamespace(variable_ids=('ROOT:0',), scenario_names=(), embedded_scenarios=(), eta_ids=())
         with self.assertRaisesRegex(LShapedProtocolError, 'global outer bound'):
