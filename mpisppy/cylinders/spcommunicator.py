@@ -428,6 +428,25 @@ class SPCommunicator:
                       Field.NONANT_LOWER_BOUNDS, Field.NONANT_UPPER_BOUNDS,)
 
     def __init__(self, spbase_object, fullcomm, strata_comm, cylinder_comm, communicators, options=None):
+        """
+        Args:
+            spbase_object (SPBase): the optimization object this cylinder
+                runs, stored as ``self.opt``.
+            fullcomm, strata_comm, cylinder_comm: the communicators that
+                ``WheelSpinner`` builds; ``strata_comm`` is None when the
+                cylinders have unequal rank counts.
+            communicators (list of dict): one dict per cylinder, hub first.
+            options (dict, optional): the hub's termination settings
+                (``initial_outer_bound``, ``rel_gap``, ``abs_gap``,
+                ``max_stalled_iters``), stored as ``self.options``.
+                ``cfg_vanilla`` fills it through ``hub_kwargs["options"]``.
+
+        Algorithm and per-cylinder settings (PH and solver options,
+        ``rho_factor``, ``time_limit``, ``trace_prefix`` and the like) do
+        not go in ``options``; they go in ``spbase_object.options``
+        (``self.opt.options``), which ``cfg_vanilla`` fills through
+        ``opt_kwargs["options"]``.
+        """
         self.fullcomm = fullcomm
         self.strata_comm = strata_comm
         self.cylinder_comm = cylinder_comm
