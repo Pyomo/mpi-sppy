@@ -28,6 +28,7 @@ from pyomo.common.errors import ApplicationError
 from mpisppy import MPI
 from mpisppy.utils.lshaped.data import EvaluationStatus
 from mpisppy.utils.lshaped.defaults import DEFAULTS
+from mpisppy.utils.lshaped.evaluation import evaluation_scope
 from mpisppy.utils.sputils import not_good_enough_results, translate_solver_options
 
 # A positive shift permits bounds forced active by first-stage constraints.
@@ -384,7 +385,8 @@ def initialize_reference(comm, oracle, local_models, pools, context, xbar, optio
                     else:
                         raise RuntimeError(f'Initial reference recourse failed for {name}: {result.status.value}')
             hook('pre_solve_loop')
-            evaluate()
+            with evaluation_scope(oracle.solve_owner, 'startup_reference', 0):
+                evaluate()
             hook('post_solve_loop')
             # Always retain completed certificates before checking the budget.
             old_count = len(accumulated)

@@ -24,6 +24,7 @@ from pyomo.solvers.plugins.solvers.persistent_solver import PersistentSolver
 from mpisppy import MPI
 from mpisppy.spopt import set_instance_retry
 from mpisppy.utils.lshaped.data import CutRecord, EvaluationStatus, ScenarioEvaluation
+from mpisppy.utils.lshaped.evaluation import evaluation_scope
 from mpisppy.utils.sputils import (
     find_active_objective,
     no_outer_bound_results,
@@ -455,6 +456,15 @@ class StandardL1CutGenerator:
         an L1 model for definitive infeasibility. Ambiguous infeasible/unbounded
         statuses still require the existing disambiguation solve.
         """
+        namespace = (self.solve_owner._evaluation_context.local_namespace
+                     if self.solve_owner is not None else 'local')
+        with evaluation_scope(self.solve_owner, 'external', candidate_id,
+                              namespace=namespace, reuse=True):
+            return self._evaluate_scenario(local_ndx, candidate_id, values,
+                generate_feasibility_cut=generate_feasibility_cut, **kwargs)
+
+    def _evaluate_scenario(self, local_ndx, candidate_id, values, *,
+                           generate_feasibility_cut=True, **kwargs):
         result = self.evaluate_recourse(local_ndx, candidate_id, values, **kwargs)
         if result.status == EvaluationStatus.NEEDS_FEASIBILITY:
             feasibility_cut = kwargs.get("generate_cut", True) and generate_feasibility_cut

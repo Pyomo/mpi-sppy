@@ -21,6 +21,7 @@ from mpisppy.utils.lshaped.cut_pool import make_cut_pools
 from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
 from mpisppy.utils.lshaped.data import CutRecord, EvaluationStatus
 from mpisppy.utils.lshaped.defaults import DEFAULTS
+from mpisppy.utils.lshaped.evaluation import evaluation_scope
 from mpisppy.utils.sputils import (
     find_active_objective,
     not_good_enough_results,
@@ -171,7 +172,8 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
             local_solvers[name] = (solver, rows)
         return False
     global_toc('L-shaped initialization: starting wait-and-see LP solves', comm.Get_rank() == 0)
-    limited = solve_local()
+    with evaluation_scope(solve_owner, 'wait_and_see'):
+        limited = solve_local()
     extension_hook('post_solve_loop')
     if comm.allreduce(expired(), op=MPI.LOR):
         options['startup_termination'] = 'time_limit'
@@ -333,7 +335,8 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
                                                  min(limits) if limits else None)
             global_toc('Ipopt startup reference: first proposal finished; awaiting xbar evaluations', True)
     extension_hook('pre_solve_loop')
-    limited = prepare_local()
+    with evaluation_scope(solve_owner, 'startup_xbar', 0):
+        limited = prepare_local()
     extension_hook('post_solve_loop')
     if comm.allreduce(expired(), op=MPI.LOR):
         options['startup_termination'] = 'time_limit'

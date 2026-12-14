@@ -792,7 +792,53 @@ per-solve extensions and solver-option layers remain supported. Extensions
 with embedded scenarios are currently rejected.
 
 An extension can inspect ``subproblem._mpisppy_data.lshaped_phase``
-(``wait_and_see``, ``recourse`` or ``feasibility``). Startup solves the full
+(``wait_and_see``, ``recourse`` or ``feasibility``). For evaluation identity and
+the source of the point, use the immutable context installed before
+``pre_solve`` and ``solve_subproblem``::
+
+    context = subproblem._mpisppy_data.lshaped_evaluation_context
+    context.evaluation_id
+    context.candidate_id
+    context.source
+    context.phase
+
+``LShapedEvaluationContext`` is defined in
+``mpisppy.utils.lshaped.evaluation``. Its fields have these meanings:
+
+* ``evaluation_id`` is an opaque, hashable, run-local identifier shared across
+  scenarios and evaluator ranks for one logical point evaluation. Re-evaluating
+  the same candidate creates a new ID. Do not interpret its tuple structure or
+  equate it with the candidate number printed in evaluation logs.
+* ``candidate_id`` correlates runtime work with the candidate number in the
+  logs. Startup xbar and reference searches use ``0``; wait-and-see has no
+  shared candidate and uses ``None``.
+* ``source`` identifies the evaluated point: ``stabilized_master``, ``master``
+  (including raw-master checks and fallbacks), ``rens``, ``rins``,
+  ``local_search``, or ``external`` for other policy-source labels. Startup uses
+  ``wait_and_see``, ``startup_xbar``, and ``startup_reference``. Each reference
+  search round has a distinct evaluation ID.
+* ``phase`` is ``wait_and_see``, ``recourse``, or ``feasibility``. Ordinary and
+  elastic solves retain the same evaluation ID, candidate ID, and source; only
+  the phase changes. Extension refinement calls to ``subproblem_solve`` retain
+  the same context object.
+
+The context is installed on the actual model passed to the extension, including
+elastic models, and remains available through ``post_solve``. On exit, including
+exceptions, mpi-sppy restores any previous context or removes the attribute.
+Nested evaluation scopes restore the outer context. Extensions may retain the
+immutable object for their records, but should read the current model attribute
+at each new ``solve_subproblem`` call. mpi-sppy supplies metadata only; row
+caching and restoration remain the extension's responsibility.
+
+Direct, standalone oracle ``evaluate_scenario`` calls also receive context,
+using source ``external`` and a rank-local ID. Low-level individual solver calls
+outside an evaluation batch receive a separate rank-local ID and no candidate
+ID. Nested evaluations initiated inside an extension are also rank-local;
+per-scenario extensions must not initiate collective evaluations. Distributed
+identity is supplied by the L-shaped driver's batch boundaries;
+context allocation introduces no additional MPI communication.
+
+Startup solves the full
 relaxed objective; recourse uses probability-weighted costs in internal
 minimization sense. On the first infeasible recourse evaluation, the same
 model may be converted in place to elastic feasibility separation and marked

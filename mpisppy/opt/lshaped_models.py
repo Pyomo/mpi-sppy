@@ -27,6 +27,7 @@ from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.cut_pool import make_cut_pools
 from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator, recourse_primal_variables
 from mpisppy.utils.lshaped.defaults import DEFAULTS
+from mpisppy.utils.lshaped.evaluation import EvaluationContextState, evaluation_source
 from mpisppy.utils.lshaped.master import (
     InferredMasterBuilder,
     MasterSolverState,
@@ -309,6 +310,7 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         self._spopt_initialized = False
         self._structure_dirty = set()
         self._lshaped_iteration = 0
+        self._evaluation_context = EvaluationContextState(self.cylinder_rank)
         if local_scenarios is not None:
             names = self.options.get('_owned_scenario_names', self.all_scenario_names)
             self._initialize_spopt(local_scenarios, names)
@@ -349,8 +351,8 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
     def solve_scenario_model(self, model, solver, phase='recourse'):
         """One logical solve, including the standard extension-managed loop."""
         model._solver_plugin = solver
+        original_solver = getattr(self, '_active_scenario_solver', None)
         self._active_scenario_solver = solver
-        model._mpisppy_data.lshaped_phase = phase
         original_sense = self.is_minimizing
         self.is_minimizing = True  # L-shaped solver models use internal min sense.
         try:
@@ -361,12 +363,14 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
             # A startup reference search shares one budget across recourse and
             # elastic solves. Its temporary native controls override all layers.
             solver_options.update(getattr(self, '_lshaped_budget_options', {}))
-            outcome = self.solve_one(solver_options,
-                           getattr(model, '_lshaped_scenario_name', model.name), model,
-                           update_objective=False, need_solution=False, return_outcome=True,
-                           tee=self.options.get('tee-rank0-solves', False))
+            with self._evaluation_context.solve(model, phase):
+                outcome = self.solve_one(solver_options,
+                               getattr(model, '_lshaped_scenario_name', model.name), model,
+                               update_objective=False, need_solution=False, return_outcome=True,
+                               tee=self.options.get('tee-rank0-solves', False))
         finally:
             self.is_minimizing = original_sense
+            self._active_scenario_solver = original_solver
         if (outcome.results is None or
                 (pyo.check_optimal_termination(outcome.results)
                  and not outcome.solution_available)):
@@ -458,11 +462,12 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         self.first_stage_solution_available = self.tree_solution_available = False
         candidate.validate(self.context)
         oracle = self.prepare()
-        evaluations = tuple(
-            oracle.evaluate_scenario(i, candidate.candidate_id, candidate.values,
-                                     save_solution=save_solution, generate_cut=candidate.generate_cuts,
-                                     generate_feasibility_cut=candidate.deliver_cuts)
-            for i in range(len(self.local_scenario_names)))
+        with self._evaluation_context.scope(evaluation_source(candidate.source), candidate.candidate_id):
+            evaluations = tuple(
+                oracle.evaluate_scenario(i, candidate.candidate_id, candidate.values,
+                                         save_solution=save_solution, generate_cut=candidate.generate_cuts,
+                                         generate_feasibility_cut=candidate.deliver_cuts)
+                for i in range(len(self.local_scenario_names)))
         if self._structure_dirty:
             self._cache_snapshot_variables()
             self._structure_dirty.clear()
