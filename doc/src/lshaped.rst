@@ -774,6 +774,14 @@ The final optimal primal and duals must belong to that final solve; replacing
 its result with an earlier solve's outcome or a loaded primal is insufficient
 for a valid cut. ``pre_solve`` and ``post_solve`` bracket the logical solve.
 
+L-shaped expects imported fixing-row duals to follow Pyomo's usual convention.
+For the internally minimized recourse objective, duals ``d`` on ``x_s = xbar``
+must give the supporting cut ``Q(xbar) + d^T (x - xbar) <= eta``. Elastic
+feasibility solves use the same convention, with the elastic objective in
+place of ``Q`` and zero on the right-hand side. Custom solver interfaces must
+normalize their imported duals to this convention. No solver-name registration
+or sign option is required. Missing or nonfinite required duals remain errors.
+
 Extensions must keep Pyomo and persistent solver models synchronized. They
 must preserve the first-stage schema, the objective split, and continuous
 linear recourse, and generated rows must be valid for all evaluated policies.

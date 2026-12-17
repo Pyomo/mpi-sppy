@@ -114,6 +114,44 @@ class TestNumericOracle(unittest.TestCase):
         oracle.add_subproblem(scenario, {'scenario_name': 's'}, None, subproblem_solver=solver)
         return oracle, coordinates
 
+    def test_custom_solver_name_uses_standard_duals_without_registration(self):
+        class ApplicationSolver:
+            name = 'application_lp'
+
+            def __init__(self):
+                self.solver = pyo.SolverFactory('highs')
+
+            def solve(self, *args, **kwargs):
+                return self.solver.solve(*args, **kwargs)
+
+        oracle, _ = self._oracle(bounded=True, solver=ApplicationSolver())
+        with patch.object(oracle, '_fixing_dual_coefficients',
+                          side_effect=AssertionError('unrequested dual extraction')):
+            primal = oracle.evaluate_recourse(0, 1, [4.5], generate_cut=False)
+        self.assertEqual(primal.status, EvaluationStatus.OPTIMAL)
+        self.assertAlmostEqual(primal.objective, 1.)
+        self.assertIsNone(primal.cut)
+
+        # Check both cut types, and ordinary recourse after elasticization.
+        for candidate_id, x in enumerate((4.5, 0., 4.25), start=2):
+            with self.subTest(x=x):
+                result = oracle.evaluate_scenario(0, candidate_id, [x])
+                if x == 0.:
+                    self.assertEqual(result.status, EvaluationStatus.INFEASIBLE)
+                    self.assertFalse(result.cut.eta_coefficients)
+                    self.assertGreater(result.cut.violation({'ROOT:0': x}, {}), 0.)
+                    for feasible in (4., 4.5, 5., 6.):
+                        self.assertLessEqual(result.cut.violation({'ROOT:0': feasible}, {}), 1e-8)
+                else:
+                    self.assertEqual(result.status, EvaluationStatus.OPTIMAL)
+                    self.assertAlmostEqual(result.objective, 2*(5-x))
+                    self.assertAlmostEqual(result.cut.coefficients[0], -2.)
+                    self.assertAlmostEqual(result.cut.violation(
+                        {'ROOT:0': x}, {'s': result.objective}), 0.)
+                    for feasible in (4., 4.5, 5., 6.):
+                        self.assertLessEqual(result.cut.violation(
+                            {'ROOT:0': feasible}, {'s': 2*max(0., 5-feasible)}), 1e-8)
+
     def test_complete_recourse_errors_before_elasticization(self):
         oracle, _ = self._oracle(bounded=True, complete_recourse=True)
         feasible = oracle.evaluate_scenario(0, 7, [5])
@@ -195,7 +233,7 @@ class TestNumericOracle(unittest.TestCase):
         model = oracle.subproblem_data[0].subproblem
         row = model.demand
         with self.assertRaisesRegex(RuntimeError, 'Missing or invalid'):
-            oracle._fixing_dual_coefficients(model, pyo.ComponentMap([(coords.x, row)]), -1)
+            oracle._fixing_dual_coefficients(model, pyo.ComponentMap([(coords.x, row)]))
 
     def test_optimal_with_unknown_solution_never_loads_stale_oracle_values(self):
         from pyomo.opt import SolutionStatus, SolverResults

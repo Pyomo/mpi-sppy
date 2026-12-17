@@ -19,15 +19,10 @@ from mpisppy.tests.utils import get_solver
 from mpisppy.utils.lshaped.cuts import (
     StandardL1CutGenerator,
     _StandardL1SubproblemData,
-    solver_dual_sign_convention,
 )
 from mpisppy.utils.lshaped.data import EvaluationStatus
 
 solver_available, solver_name, _, _ = get_solver()
-standard_l1_solver_available = (
-    solver_available
-    and solver_name in solver_dual_sign_convention
-)
 ipopt_available = pyo.SolverFactory("ipopt").available(exception_flag=False)
 
 
@@ -234,7 +229,7 @@ class TestStandardL1CutGenerator(unittest.TestCase):
 
 class TestStandardL1LShapedSolve(unittest.TestCase):
     @unittest.skipUnless(MPI.COMM_WORLD.size == 3, "requires three ranks")
-    @unittest.skipUnless(standard_l1_solver_available, "requires a supported LP solver")
+    @unittest.skipUnless(solver_available, "requires an LP solver")
     def test_embedded_farmer_scenario_on_multiple_ranks(self):
         # Issue #551: skip the embedded middle scenario without confusing
         # local subproblem indices with global scenario indices.
@@ -254,8 +249,8 @@ class TestStandardL1LShapedSolve(unittest.TestCase):
         self.assertAlmostEqual(ls._LShaped_bound, -108390.0, delta=5.0)
 
     @unittest.skipUnless(
-        standard_l1_solver_available,
-        f"{solver_name} solver is not available or is not supported by standard_l1",
+        solver_available,
+        f"{solver_name} solver is not available",
     )
     def test_farmer_lshaped_standard_l1(self):
         names = farmer.scenario_names_creator(3)
@@ -280,8 +275,8 @@ class TestStandardL1LShapedSolve(unittest.TestCase):
         self.assertAlmostEqual(ls._LShaped_bound, -108390.0, delta=5.0)
 
     @unittest.skipUnless(
-        standard_l1_solver_available,
-        f"{solver_name} solver is not available or is not supported by standard_l1",
+        solver_available,
+        f"{solver_name} solver is not available",
     )
     def test_infeasible_recourse_generates_l1_feasibility_cuts(self):
         names = ["low", "high"]

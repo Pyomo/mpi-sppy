@@ -66,22 +66,6 @@ def recourse_primal_variables(model):
             if id(v.parent_component()) not in internal)
 
 
-solver_dual_sign_convention = dict()
-solver_dual_sign_convention['ipopt'] = -1
-solver_dual_sign_convention['gurobi'] = -1
-solver_dual_sign_convention['gurobi_direct'] = -1
-solver_dual_sign_convention['gurobi_persistent'] = -1
-solver_dual_sign_convention['cplex'] = -1
-solver_dual_sign_convention['cplex_direct'] = -1
-solver_dual_sign_convention['cplexdirect'] = -1
-solver_dual_sign_convention['cplex_persistent'] = -1
-solver_dual_sign_convention['glpk'] = -1
-solver_dual_sign_convention['cbc'] = -1
-solver_dual_sign_convention['highs'] = -1
-solver_dual_sign_convention['appsi_highs'] = -1
-solver_dual_sign_convention['xpress_direct'] = -1
-solver_dual_sign_convention['xpress_persistent'] = -1
-
 class StandardL1CutGenerator:
     """Dual-based Benders cuts with L1-normalized feasibility cuts.
 
@@ -102,9 +86,14 @@ class StandardL1CutGenerator:
     ``     x_s = xbar``.
 
     When this problem is solved to optimality, the dual multipliers on the
-    fixing constraints define an optimality cut. After applying the
-    dual sign multiplier used by this implementation, the generated cut has
-    the form
+    fixing constraints define an optimality cut. Imported duals ``d_s`` must
+    follow Pyomo's usual convention, giving the supporting cut
+
+    ``Q_s(xbar) + d_s^T (x - xbar) <= eta_s``.
+
+    Custom solver interfaces must normalize their duals to this convention;
+    solver names do not select a sign. Internally we use ``pi_s = -d_s``, so
+    the generated cut has the form
 
     ``Q_s(xbar) - pi_s^T (x - xbar) <= eta_s``.
 
@@ -356,8 +345,6 @@ class StandardL1CutGenerator:
     def _solve_recourse(self, local_ndx, values=None, generate_cut=True, candidate_id=None):
         """One recourse solver call; deliberately do not start feasibility work."""
         data = self.subproblem_data[local_ndx]
-        if data.solver_name not in solver_dual_sign_convention:
-            raise NotImplementedError(f"No dual sign convention is registered for solver {data.solver_name}")
         fix_cons = self._set_fixing_values(data.subproblem, data.complicating_vars_map, values)
         res = self._solve_model(data.subproblem, data.solver, data.solver_name,
                                 fix_cons.values() if generate_cut else ())
@@ -370,7 +357,7 @@ class StandardL1CutGenerator:
                 "status": "optimal", "termination_condition": str(tc),
                 "constant": obj,
                 "coefficients": self._fixing_dual_coefficients(
-                    data.subproblem, fix_cons, solver_dual_sign_convention[data.solver_name]) if generate_cut else (),
+                    data.subproblem, fix_cons) if generate_cut else (),
                 "infeasible": False,
             }
         if tc in self._infeasible_tc:
@@ -501,7 +488,6 @@ class StandardL1CutGenerator:
 
         Raises:
             RuntimeError: If the L1 feasibility problem fails unexpectedly.
-            NotImplementedError: If the solver dual sign convention is unknown.
         """
         subproblem, cmap, solver = self._get_l1_feasibility_problem(
             local_ndx, solver_name)
@@ -527,8 +513,7 @@ class StandardL1CutGenerator:
             zval = pe.value(z)
             if not math.isfinite(zval):
                 raise RuntimeError("Nonfinite feasibility objective")
-            coeffs = self._fixing_dual_coefficients(
-                subproblem, fix_cons, solver_dual_sign_convention[solver_name])
+            coeffs = self._fixing_dual_coefficients(subproblem, fix_cons)
             return {"constant": zval, "coefficients": coeffs, "infeasible": True}
         finally:
             subproblem._mpisppy_l1_obj.deactivate()
@@ -766,15 +751,14 @@ class StandardL1CutGenerator:
             fix_cons[root_var] = subproblem._mpisppy_lshaped_fix_cons[i]
         return fix_cons
 
-    def _fixing_dual_coefficients(self, subproblem, fix_cons, sign):
-        """Read fixing-constraint duals as root-variable cut coefficients.
+    def _fixing_dual_coefficients(self, subproblem, fix_cons):
+        """Negate Pyomo fixing duals for the internal ``Q - pi*(x-xbar)`` form.
 
         Args:
             subproblem (ConcreteModel): Solved scenario or L1 feasibility model
                 with imported duals.
             fix_cons (ComponentMap): Map from root variables to fixing
                 constraints.
-            sign (int): Solver-specific multiplier applied to Pyomo dual values.
 
         Returns:
             numpy.ndarray: Coefficients ordered to match ``self.root_vars``.
@@ -783,7 +767,7 @@ class StandardL1CutGenerator:
         for i, root_var in enumerate(self.root_vars):
             if root_var in fix_cons:
                 try:
-                    coeffs[i] = sign * pe.value(subproblem.dual[fix_cons[root_var]])
+                    coeffs[i] = -pe.value(subproblem.dual[fix_cons[root_var]])
                 except (KeyError, TypeError, ValueError) as exc:
                     raise RuntimeError(f"Missing or invalid fixing dual for {root_var.name}") from exc
                 if not math.isfinite(coeffs[i]):
