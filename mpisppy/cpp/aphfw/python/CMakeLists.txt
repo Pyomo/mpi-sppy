@@ -14,9 +14,9 @@ if(USE_GUROBI)
     pybind11_add_module(aphfw_cpp aphfw_bindings.cpp)
     target_include_directories(aphfw_cpp PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../FWAPH
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-        ${CMAKE_CURRENT_SOURCE_DIR}/../utils
-        ${CMAKE_CURRENT_SOURCE_DIR}/../config
+        ${PROJECT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/utils
+        ${PROJECT_SOURCE_DIR}/config
     )
     target_link_libraries(aphfw_cpp PRIVATE aph_core_gurobi solver_gurobi)
     if(TARGET GUROBI::cxx AND TARGET GUROBI::core)
@@ -36,9 +36,9 @@ if(USE_CPLEX)
     pybind11_add_module(aphfw_cpp aphfw_bindings.cpp)
     target_include_directories(aphfw_cpp PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../FWAPH
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-        ${CMAKE_CURRENT_SOURCE_DIR}/../utils
-        ${CMAKE_CURRENT_SOURCE_DIR}/../config
+        ${PROJECT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/utils
+        ${PROJECT_SOURCE_DIR}/config
     )
     target_link_libraries(aphfw_cpp PRIVATE aph_core_cplex solver_cplex)
     if(TARGET MPI::MPI_CXX)
@@ -54,9 +54,9 @@ if(USE_XPRESS)
     pybind11_add_module(aphfw_cpp aphfw_bindings.cpp)
     target_include_directories(aphfw_cpp PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../FWAPH
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-        ${CMAKE_CURRENT_SOURCE_DIR}/../utils
-        ${CMAKE_CURRENT_SOURCE_DIR}/../config
+        ${PROJECT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/utils
+        ${PROJECT_SOURCE_DIR}/config
     )
     target_link_libraries(aphfw_cpp PRIVATE aph_core_xpress solver_xpress)
     if(TARGET MPI::MPI_CXX)
@@ -72,9 +72,9 @@ if(USE_HIGHS)
     pybind11_add_module(aphfw_cpp aphfw_bindings.cpp)
     target_include_directories(aphfw_cpp PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../FWAPH
-        ${CMAKE_CURRENT_SOURCE_DIR}/..
-        ${CMAKE_CURRENT_SOURCE_DIR}/../utils
-        ${CMAKE_CURRENT_SOURCE_DIR}/../config
+        ${PROJECT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/utils
+        ${PROJECT_SOURCE_DIR}/config
     )
     target_link_libraries(aphfw_cpp PRIVATE aph_core_highs solver_highs)
     if(TARGET MPI::MPI_CXX)
@@ -86,7 +86,7 @@ if(USE_HIGHS)
     endif()
 endif()
 
-# pip install (scikit-build-core; see ../pyproject.toml): put the module at the
+# pip install (scikit-build-core; see ../../pyproject.toml): put the module at the
 # top of site-packages, keeping the paths to the solver and MPI libraries it
 # was linked against so it loads without LD_LIBRARY_PATH.
 if(SKBUILD)

@@ -98,7 +98,7 @@ class TestAphfwOptional(unittest.TestCase):
         from mpisppy.opt.aphfw import _import_aphfw_cpp
         # A None entry makes the import fail whether or not it is built.
         with patch.dict(sys.modules, {"aphfw_cpp": None}):
-            with self.assertRaisesRegex(RuntimeError, "python -m mpisppy.aphfw_cpp.build"):
+            with self.assertRaisesRegex(RuntimeError, "python -m mpisppy.cpp.build"):
                 _import_aphfw_cpp()
 
     def test_module_without_solver_name_is_refused(self):
@@ -133,7 +133,7 @@ class TestAphfwOptional(unittest.TestCase):
 
     def test_highs_home_library_directories(self):
         # A HiGHS install's library directory depends on the platform.
-        from mpisppy.aphfw_cpp.build import BuildError, check_solver_home
+        from mpisppy.cpp.build import BuildError, check_solver_home
 
         def prefix(root, libdir, config=True, lib=True, header=True):
             files = []

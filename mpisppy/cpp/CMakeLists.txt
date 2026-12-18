@@ -10,10 +10,10 @@
 #
 # By default it builds just the module and the static libraries it links,
 # which is what pip builds. With -DAPHFW_BUILD_TESTS=ON it also builds the
-# standalone driver main_aph_<solver> and the C++ tests in tests/, which ctest
-# then runs:
+# standalone driver main_aph_<solver> and the C++ tests in aphfw/tests/,
+# which ctest then runs:
 #
-#   cmake -S mpisppy/aphfw_cpp -B build -DUSE_GUROBI=ON -DGUROBI_HOME=... \
+#   cmake -S mpisppy/cpp -B build -DUSE_GUROBI=ON -DGUROBI_HOME=... \
 #         -DCMAKE_CXX_COMPILER=mpicxx -Dpybind11_DIR=... -DAPHFW_BUILD_TESTS=ON
 #   cmake --build build --parallel
 #   ctest --test-dir build --output-on-failure
@@ -40,39 +40,17 @@ if(NOT _named_solvers)
         "-DUSE_XPRESS=ON or -DUSE_HIGHS=ON (with pip: -C cmake.define.USE_GUROBI=ON, "
         "etc.), together with its home (GUROBI_HOME, CPLEX_ROOT, XPRESS_HOME or "
         "HIGHS_HOME).  "
-        "Or let python -m mpisppy.aphfw_cpp.build choose and check it.")
+        "Or let python -m mpisppy.cpp.build choose and check it.")
 endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AphfwSettings.cmake)
 
-add_subdirectory(utils)
-add_subdirectory(solver_interfaces)
-add_subdirectory(FWAPH)
-add_subdirectory(python)
-
 option(APHFW_BUILD_TESTS "Build the standalone driver and the C++ tests" OFF)
 if(APHFW_BUILD_TESTS)
-    foreach(_solver GUROBI CPLEX XPRESS HIGHS)
-        if(USE_${_solver})
-            string(TOLOWER ${_solver} _lower)
-            set(APHFW_CORE_TARGET aph_core_${_lower})
-            set(APHFW_MAIN_TARGET main_aph_${_lower})
-            add_executable(${APHFW_MAIN_TARGET} FWAPH/FWAPH_main.cpp)
-            target_compile_definitions(${APHFW_MAIN_TARGET} PRIVATE USE_${_solver})
-            if(NODEBUGPRINT)
-                target_compile_definitions(${APHFW_MAIN_TARGET} PRIVATE NODEBUGPRINT)
-            endif()
-            target_link_libraries(${APHFW_MAIN_TARGET} PRIVATE
-                ${APHFW_CORE_TARGET} solver_${_lower})
-        endif()
-    endforeach()
-    if(TARGET GUROBI::cxx AND TARGET GUROBI::core)
-        target_link_options(${APHFW_MAIN_TARGET} PRIVATE -Wl,--no-as-needed)
-        target_link_libraries(${APHFW_MAIN_TARGET} PRIVATE GUROBI::cxx GUROBI::core)
-    endif()
-    if(TARGET MPI::MPI_CXX)
-        target_link_libraries(${APHFW_MAIN_TARGET} PRIVATE MPI::MPI_CXX)
-    endif()
+    # here, not in aphfw/: ctest looks for its test file in the build root
     enable_testing()
-    add_subdirectory(tests)
 endif()
+
+add_subdirectory(utils)
+add_subdirectory(solver_interfaces)
+add_subdirectory(aphfw)

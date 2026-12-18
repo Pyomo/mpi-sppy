@@ -36,7 +36,7 @@ endif()
 
 target_include_directories(aphfw_main_test
     PRIVATE
-        ${PROJECT_SOURCE_DIR}/FWAPH
+        ${PROJECT_SOURCE_DIR}/aphfw/FWAPH
         ${PROJECT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
