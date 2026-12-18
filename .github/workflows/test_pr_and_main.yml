@@ -2004,6 +2004,7 @@ jobs:
               --gcov-executable "$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcov" \
               --filter 'mpisppy/cpp/' \
               --exclude 'mpisppy/cpp/aphfw/tests/' \
+              --exclude 'mpisppy/cpp/solver_interfaces/tests/' \
               --exclude '.*/CLI11\.hpp' --exclude '.*/json\.hpp' \
               --cobertura coverage-cpp.xml \
               --html-details cpp-coverage-html/index.html \

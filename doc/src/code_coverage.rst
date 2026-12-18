@@ -96,6 +96,7 @@ the top of the repository, with the ``gcov`` that belongs to your compiler:
 
    gcovr --root . <builddir> --filter 'mpisppy/cpp/' \
        --exclude 'mpisppy/cpp/aphfw/tests/' \
+       --exclude 'mpisppy/cpp/solver_interfaces/tests/' \
        --exclude '.*/CLI11\.hpp' --exclude '.*/json\.hpp' --txt -
 
 Tips

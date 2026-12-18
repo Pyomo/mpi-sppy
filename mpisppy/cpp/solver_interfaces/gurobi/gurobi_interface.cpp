@@ -13,6 +13,7 @@
 #include <sstream>
 #include <exception>
 #include <cmath>
+#include <limits>
 #include <filesystem>
 
 std::string gurobiExprToString(const GRBQuadExpr expr);  // forward
@@ -20,16 +21,34 @@ std::string gurobiExprToString(const GRBQuadExpr expr);  // forward
 GurobiInterface::GurobiInterface(const std::string& scenarioName,
                                  const std::string& logFileName):
   SolverInterface(scenarioName),
-  env(true)
+  ownedEnv_(std::make_unique<GRBEnv>(true)),
+  env_(ownedEnv_.get())
 {
   try {
-    env.set(GRB_StringParam_LogFile, logFileName); // use "" for none
+    env_->set(GRB_StringParam_LogFile, logFileName); // use "" for none
     if (logFileName != "") {
-      env.set(GRB_IntParam_LogToConsole, 0);
+      env_->set(GRB_IntParam_LogToConsole, 0);
     }
-    
-    env.start();
-    model = std::make_unique<GRBModel>(env, scenarioName + ".mps");  
+    env_->start();
+  } catch (GRBException& e) {
+    std::cerr << "Gurobi Error code = " << e.getErrorCode() << std::endl;
+    std::cerr << "Gurobi Error message: " << e.getMessage() << std::endl;
+    throw;
+  }
+  loadModel();
+}
+
+GurobiInterface::GurobiInterface(const std::string& scenarioName,
+                                 GRBEnv& sharedEnv):
+  SolverInterface(scenarioName),
+  env_(&sharedEnv)
+{
+  loadModel();
+}
+
+void GurobiInterface::loadModel() {
+  try {
+    model = std::make_unique<GRBModel>(*env_, scenarioName + ".mps");
     numVars = model->get(GRB_IntAttr_NumVars);
     vars = model->getVars();  // pointer to a c array
     objExpr = model->getObjective();
@@ -150,6 +169,7 @@ void GurobiInterface::fullObjectiveRebuild() {
     model->update();
 
     rhoChanged = false;
+    noteFullRebuild();
 
   } catch (GRBException &e) {
     std::cerr << "Gurobi exception in fullObjectiveRebuild: " << e.getErrorCode()
@@ -282,10 +302,13 @@ void GurobiInterface::_buildNonantsMaps() {
 objAndBnd GurobiInterface::solve() {
   double obj, bound;
 
+  SolveEnd end = SolveEnd::optimal;
+  bool hasIncumbent = true;
+
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
-    return objAndBnd{0.0, 0.0};
+    return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
   }
   // Gurobi latches a terminate request, so interruptSolve() only fires while
   // this flag is up; the guard clears it on every exit path.
@@ -325,8 +348,12 @@ objAndBnd GurobiInterface::solve() {
       // interruptSolve() (or Ctrl-C) stopped the solve; the caller must
       // check wasInterrupted() and discard the result without extraction.
       interrupted.store(true, std::memory_order_relaxed);
-      return objAndBnd{0.0, 0.0};
+      return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
     }
+    const bool limitStop =
+        status == GRB_TIME_LIMIT || status == GRB_NODE_LIMIT ||
+        status == GRB_ITERATION_LIMIT || status == GRB_SOLUTION_LIMIT ||
+        status == GRB_WORK_LIMIT || status == GRB_USER_OBJ_LIMIT;
     if (status == GRB_OPTIMAL) {
       obj = model->get(GRB_DoubleAttr_ObjVal);
       bound = model->get(GRB_DoubleAttr_ObjBound);
@@ -334,6 +361,19 @@ objAndBnd GurobiInterface::solve() {
       model->get(GRB_IntAttr_SolCount) > 0) {
       obj = model->get(GRB_DoubleAttr_ObjVal);
       bound = model->get(GRB_DoubleAttr_ObjBound);
+      end = SolveEnd::limit;
+    } else if (limitStop && acceptLimitStops_) {
+      // setAcceptLimitStops(true): any limit, with or without an incumbent.
+      constexpr double inf = std::numeric_limits<double>::infinity();
+      end = SolveEnd::limit;
+      hasIncumbent = model->get(GRB_IntAttr_SolCount) > 0;
+      obj = hasIncumbent ? model->get(GRB_DoubleAttr_ObjVal) : inf;
+      bound = -inf;
+      if (model->get(GRB_IntAttr_IsMIP)) {
+        // Gurobi reports -GRB_INFINITY before it has a bound
+        const double b = model->get(GRB_DoubleAttr_ObjBound);
+        if (std::isfinite(b) && b > -GRB_INFINITY) bound = b;
+      }
     } else if (status == GRB_SUBOPTIMAL &&
       model->get(GRB_IntAttr_SolCount) > 0) {
       // Retry cascade for SUBOPTIMAL: try presolve off, then aggressive scaling
@@ -369,6 +409,7 @@ objAndBnd GurobiInterface::solve() {
       obj = model->get(GRB_DoubleAttr_ObjVal);
       bound = model->get(GRB_DoubleAttr_ObjBound);
       if (status != GRB_OPTIMAL) {
+        end = SolveEnd::other;
         // All retries failed; log diagnostics and use best available
         double maxVio = 0.0;
         try { maxVio = model->get(GRB_DoubleAttr_MaxVio); } catch (...) {}
@@ -389,19 +430,25 @@ objAndBnd GurobiInterface::solve() {
       }
     } else if (status == GRB_NUMERIC) {              // 12
       std::cerr << "Gurobi stopped with NUMERIC difficulties\n";
+      if (!writeDebugFiles_) {
+        throw std::runtime_error("Numerical troubles for '" + scenarioName + "'");
+      }
       model->write("numeric_debug.lp");              // for post-mortem
       throw std::runtime_error("Numerical troubles; wrote model to numeric_debug.lp");
     } else if (status == GRB_CUTOFF) {
       if (tolerateInfeasible_) {
         // No solution better than cutoff found (FW: no improving direction)
         infeasibleDueToCutoff_ = true;
-        return {0.0, 0.0};
+        return endSolve(SolveEnd::other, false, 0.0, 0.0);
       }
       throw std::runtime_error("Model cutoff (no solution better than cutoff)");
     } else if (status == GRB_INFEASIBLE) {
       if (tolerateInfeasible_) {
         infeasibleDueToCutoff_ = true;
-        return {0.0, 0.0};
+        return endSolve(SolveEnd::other, false, 0.0, 0.0);
+      }
+      if (!writeDebugFiles_) {
+        throw std::runtime_error("Model infeasible: '" + scenarioName + "'");
       }
       model->computeIIS();
       model->write("model.ilp");             // IIS written in ILP format
@@ -411,7 +458,7 @@ objAndBnd GurobiInterface::solve() {
     } else if (status == GRB_INF_OR_UNBD) {
       if (tolerateInfeasible_) {
         infeasibleDueToCutoff_ = true;
-        return {0.0, 0.0};
+        return endSolve(SolveEnd::other, false, 0.0, 0.0);
       }
       throw std::runtime_error("Model infeasible or unbounded (set InfUnbdInfo=1 to distinguish)");      
     } else {
@@ -431,7 +478,20 @@ objAndBnd GurobiInterface::solve() {
     std::cerr << "Unknown non-std exception\n";
     throw;
   }
-  return objAndBnd{obj, bound};
+  return endSolve(end, hasIncumbent, obj, bound);
+}
+
+void GurobiInterface::updateNonantLinearObjective() {
+  checkLinearUpdateAllowed();
+  const size_t n = nonantDenseIndexes.size();
+  std::vector<GRBVar> nonantVars(n);
+  std::vector<double> coefs(n);
+  for (size_t pos = 0; pos < n; ++pos) {
+    nonantVars[pos] = vars[nonantDenseIndexes[pos]];
+    coefs[pos] = nonantLinearCoefficient(pos);
+  }
+  model->set(GRB_DoubleAttr_Obj, nonantVars.data(), coefs.data(),
+             static_cast<int>(n));
 }
 
 // Called from the control thread to stop a solve in flight (best effort).

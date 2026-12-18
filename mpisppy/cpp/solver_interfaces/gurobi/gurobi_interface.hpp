@@ -54,6 +54,7 @@ to be swapped out using a setter call.
 
 #include <gurobi_c++.h>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <iostream>
@@ -71,6 +72,11 @@ using NonantTreeIndexMap = std::map<std::string, std::vector<int>>;
 class GurobiInterface : public SolverInterface {
 public:
   GurobiInterface(const std::string& scenarioName, const std::string& logFileName);
+  // Loads the model into an environment the caller owns, started and with
+  // its log settings made, which must outlive this object.  A caller that
+  // loads one model after another into the same environment pays for one
+  // environment (and, under a token-server license, one checkout).
+  GurobiInterface(const std::string& scenarioName, GRBEnv& sharedEnv);
   virtual ~GurobiInterface() override;
   // can be moved, but not copied
   GurobiInterface(const GurobiInterface&) = delete;
@@ -88,6 +94,7 @@ public:
   virtual void extractNodeSolution(const std::string nodeName,
                            std::vector<double>& nodeSolution) const override;
   virtual void fullObjectiveRebuild() override;
+  void updateNonantLinearObjective() override;
   void applyBoundsToSolver() override;
   double getVarLB(int varIdx) const override;
   double getVarUB(int varIdx) const override;
@@ -114,13 +121,15 @@ public:
    
 protected:
   // gurobi model objects
-  GRBEnv env;
+  std::unique_ptr<GRBEnv> ownedEnv_;  // null when the caller supplied the environment
+  GRBEnv* env_ = nullptr;             // the one the model lives in
   std::unique_ptr<GRBModel> model;
   int numVars;  // we need this in Gurobi (should nl update it?)
   GRBVar* vars;   // c-style array
   GRBQuadExpr objExpr;  // might need to get it repeatedly?
 
   void _buildNonantsMaps();
+  void loadModel();  // reads the MPS file into env_; the constructors' common part
   
   // let a child class (e.g. NL) start over
   void clearModel() override;

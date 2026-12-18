@@ -10,7 +10,10 @@
 #include <ilcplex/ilocplex.h>
 #include <string>
 #include <iostream>
+#include <cmath>
 #include <exception>
+#include <limits>
+#include <stdexcept>
 #include <fstream>
 #include <unordered_map>
 
@@ -225,6 +228,7 @@ void CPLEXInterface::fullObjectiveRebuild() {
     expr.end();
 
     rhoChanged = false;
+    noteFullRebuild();
 
   } catch (IloException& e) {
     try { expr.end(); } catch(...) {}
@@ -346,10 +350,13 @@ objAndBnd CPLEXInterface::solve() {
   double obj = 0.0;
   double bound = 0.0;
 
+  SolveEnd end = SolveEnd::optimal;
+  bool hasIncumbent = true;
+
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
-    return objAndBnd{0.0, 0.0};
+    return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
   }
   if (aborter_.getImpl()) {
     aborter_.clear();  // reset any abort request from a previous solve
@@ -368,12 +375,33 @@ objAndBnd CPLEXInterface::solve() {
     // Solve the problem
     bool solved = cplex.solve();
     auto st = cplex.getStatus();
-    if (cplex.getCplexStatus() == IloCplex::AbortUser) {
+    const auto cst = cplex.getCplexStatus();
+    if (cst == IloCplex::AbortUser) {
       // interruptSolve() stopped the solve (possibly with an incumbent);
       // the caller must check wasInterrupted() and discard the result.
       interrupted.store(true, std::memory_order_relaxed);
-      return objAndBnd{0.0, 0.0};
+      return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
     }
+    const bool limitStop =
+        cst == IloCplex::AbortTimeLim || cst == IloCplex::AbortDetTimeLim ||
+        cst == IloCplex::AbortItLim || cst == IloCplex::NodeLimFeas ||
+        cst == IloCplex::NodeLimInfeas || cst == IloCplex::SolLim ||
+        cst == IloCplex::AbortObjLim || cst == IloCplex::AbortPrimObjLim ||
+        cst == IloCplex::AbortDualObjLim;
+    if (cst != IloCplex::Optimal && cst != IloCplex::OptimalTol) {
+      end = limitStop ? SolveEnd::limit : SolveEnd::other;
+    }
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    // CPLEX reports a bound at or past CPX_INFBOUND before it has one
+    auto bestBound = [&]() {
+      if (!cplex.isMIP()) return -inf;
+      try {
+        const double b = cplex.getBestObjValue();
+        return (std::isfinite(b) && b > -CPX_INFBOUND) ? b : -inf;
+      } catch (const IloException&) {
+        return -inf;
+      }
+    };
     if (solved) {
       if (st != IloAlgorithm::Optimal && st != IloAlgorithm::Feasible) {
         std::cerr << "Warning: CPLEX solve() returned true with status "
@@ -383,7 +411,14 @@ objAndBnd CPLEXInterface::solve() {
       bound = obj;
       if (cplex.isMIP()) {
         bound = cplex.getBestObjValue();
+      } else if (limitStop && acceptLimitStops_) {
+        bound = -inf;  // a continuous solve stopped early has no bound
       }
+    } else if (limitStop && acceptLimitStops_) {
+      // setAcceptLimitStops(true): stopped by a limit with no incumbent.
+      hasIncumbent = false;
+      obj = inf;
+      bound = bestBound();
     } else {
       throw std::runtime_error("CPLEX solve failed with status: "
                                + std::to_string(static_cast<int>(st)));
@@ -397,7 +432,7 @@ objAndBnd CPLEXInterface::solve() {
   }
 
   // Do NOT close the persistent log stream here; destructor will handle it.
-  return objAndBnd{obj, bound};
+  return endSolve(end, hasIncumbent, obj, bound);
 }
 
 // Called from the control thread to stop a solve in flight (best effort).
@@ -520,4 +555,25 @@ void CPLEXInterface::setLogFile(const std::string fileName) {
   }
   cplex.setOut(env.getNullStream());
   cplex.setWarning(env.getNullStream());
+}
+
+void CPLEXInterface::updateNonantLinearObjective() {
+  checkLinearUpdateAllowed();
+  const IloInt n = static_cast<IloInt>(nonantDenseIndexes.size());
+  IloNumVarArray nonantVars(env, n);
+  IloNumArray coefs(env, n);
+  for (IloInt pos = 0; pos < n; ++pos) {
+    nonantVars[pos] = vars[nonantDenseIndexes[static_cast<size_t>(pos)]];
+    coefs[pos] = nonantLinearCoefficient(static_cast<size_t>(pos));
+  }
+  try {
+    objective.setLinearCoefs(nonantVars, coefs);
+  } catch (const IloException& e) {
+    nonantVars.end();
+    coefs.end();
+    throw std::runtime_error(std::string("CPLEX updateNonantLinearObjective: ") +
+                             e.getMessage());
+  }
+  nonantVars.end();  // the array, not the variables in it
+  coefs.end();
 }
