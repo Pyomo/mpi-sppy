@@ -6,7 +6,7 @@
 # All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
 # full copyright and license information.
 ###############################################################################
-# aphfw_cpp/utils/CMakeLists.txt
+# mpisppy/cpp/utils/CMakeLists.txt
 
 add_library(aph_utils
     timer.cpp

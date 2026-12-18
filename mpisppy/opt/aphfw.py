@@ -8,7 +8,7 @@
 ###############################################################################
 """FW-APH (Frank-Wolfe Asynchronous Projective Hedging) as an mpi-sppy hub.
 
-The algorithm itself is C++ (mpisppy/aphfw_cpp), reached through the compiled
+The algorithm itself is C++ (mpisppy/cpp), reached through the compiled
 ``aphfw_cpp`` module. That module is optional and is not built by a normal
 mpi-sppy install, so it is imported only when the hub actually runs; importing
 this file never needs it.
@@ -30,8 +30,8 @@ from mpisppy.extensions.scenario_lp_mps_files import write_scenario_files
 logger = logging.getLogger(__name__)
 
 # The C++ sources, present only in a clone of the repository: the wheel
-# carries no aphfw_cpp files.
-_APHFW_SRC = os.path.join(os.path.dirname(mpisppy.__file__), "aphfw_cpp")
+# carries no mpisppy/cpp files.
+_APHFW_SRC = os.path.join(os.path.dirname(mpisppy.__file__), "cpp")
 
 
 def _build_help(src_dir=_APHFW_SRC):
@@ -42,11 +42,11 @@ def _build_help(src_dir=_APHFW_SRC):
         return msg + (
             "Its C++ sources come only with a clone of the mpi-sppy repository "
             "from GitHub, not with the package from PyPI: install mpi-sppy from "
-            "a clone, then run python -m mpisppy.aphfw_cpp.build there.")
+            "a clone, then run python -m mpisppy.cpp.build there.")
     return msg + (
         "It needs MPI (the one mpi4py uses), a C++23 compiler, and Gurobi, "
         "CPLEX, Xpress or HiGHS. Build and install it with, e.g.,\n"
-        "    python -m mpisppy.aphfw_cpp.build --solver gurobi "
+        "    python -m mpisppy.cpp.build --solver gurobi "
         "--solver-home /path/to/gurobi/linux64\n"
         "(--help lists the options; the raw form is pip install " + src_dir +
         ", see the pyproject.toml there).")
@@ -61,7 +61,7 @@ def _import_aphfw_cpp():
     if not hasattr(aphfw_cpp, "solver_name"):
         raise RuntimeError(
             f"The aphfw_cpp module at {aphfw_cpp.__file__} is older than this "
-            "mpi-sppy. Rebuild it with python -m mpisppy.aphfw_cpp.build.")
+            "mpi-sppy. Rebuild it with python -m mpisppy.cpp.build.")
     return aphfw_cpp
 
 
@@ -76,7 +76,7 @@ def _report_cpp_solver(cpp_solver, solver_name):
             f"--solver-name is {solver_name}, but aphfw_cpp was built for "
             f"{cpp_solver}, so {solver_name} applies only to the spokes. To "
             "use another solver in the hub, rebuild with "
-            "python -m mpisppy.aphfw_cpp.build --solver <solver>.")
+            "python -m mpisppy.cpp.build --solver <solver>.")
 
 
 # Options that steer only the Frank-Wolfe solves.  Under --aphfw-no-fw they

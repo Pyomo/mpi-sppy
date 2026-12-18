@@ -1970,12 +1970,12 @@ jobs:
         run: |
           # build-dir: gcov needs the .gcno files the compiler leaves there,
           # and a pip build otherwise uses a temporary directory.
-          python -m mpisppy.aphfw_cpp.build --solver highs --solver-home "$CONDA_PREFIX" -- \
+          python -m mpisppy.cpp.build --solver highs --solver-home "$CONDA_PREFIX" -- \
               -C cmake.define.APHFW_COVERAGE=ON -C build-dir="$PWD/aphfw_pip_build"
 
       - name: Test aphfw_cpp (C++ tests)
         run: |
-          cmake -S mpisppy/aphfw_cpp -B aphfw_build -DUSE_HIGHS=ON \
+          cmake -S mpisppy/cpp -B aphfw_build -DUSE_HIGHS=ON \
               -DHIGHS_HOME="$CONDA_PREFIX" -DCMAKE_CXX_COMPILER="$CONDA_PREFIX/bin/mpicxx" \
               -DPython3_EXECUTABLE="$(which python)" \
               -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DAPHFW_BUILD_TESTS=ON \
@@ -2002,8 +2002,8 @@ jobs:
           mkdir -p cpp-coverage-html
           gcovr --root . aphfw_build aphfw_pip_build \
               --gcov-executable "$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcov" \
-              --filter 'mpisppy/aphfw_cpp/' \
-              --exclude 'mpisppy/aphfw_cpp/tests/' \
+              --filter 'mpisppy/cpp/' \
+              --exclude 'mpisppy/cpp/aphfw/tests/' \
               --exclude '.*/CLI11\.hpp' --exclude '.*/json\.hpp' \
               --cobertura coverage-cpp.xml \
               --html-details cpp-coverage-html/index.html \

@@ -8,7 +8,7 @@
 ###############################################################################
 """Build and install aphfw_cpp, the compiled FW-APH hub for mpi-sppy.
 
-Run as ``python -m mpisppy.aphfw_cpp.build``.  This wraps the raw build,
+Run as ``python -m mpisppy.cpp.build``.  This wraps the raw build,
 ``pip install`` of this directory (see pyproject.toml), with the checks that
 make it fail early and clearly: one solver found and complete, an MPI C++
 compiler chosen to match the MPI that mpi4py uses, and, after the install, an
@@ -266,7 +266,7 @@ def check_install():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="python -m mpisppy.aphfw_cpp.build",
+        prog="python -m mpisppy.cpp.build",
         description="Build and install aphfw_cpp, the compiled hub behind "
                     "--aphfw-hub.  Needs a C++23 compiler, MPI (the one "
                     "mpi4py uses) and one of Gurobi, CPLEX, Xpress or "

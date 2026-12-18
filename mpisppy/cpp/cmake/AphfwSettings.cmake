@@ -7,7 +7,7 @@
 # full copyright and license information.
 ###############################################################################
 # Settings shared by aph-fw's top-level CMakeLists.txt and the standalone
-# aphfw_cpp/CMakeLists.txt: language level, the solver backend switch,
+# mpisppy/cpp/CMakeLists.txt: language level, the solver backend switch,
 # MPI, and where each solver is installed. Include it after project().
 
 # -------------------------
@@ -68,7 +68,7 @@ find_package(MPI REQUIRED CXX)
 # ---------------------------------
 # External solver roots
 # ---------------------------------
-# GUROBI_HOME: expected by aphfw_cpp/solver_interfaces/CMakeLists.txt
+# GUROBI_HOME: expected by mpisppy/cpp/solver_interfaces/CMakeLists.txt
 set(GUROBI_HOME "" CACHE PATH
     "Path to GUROBI installation (root containing include/ and lib/)")
 

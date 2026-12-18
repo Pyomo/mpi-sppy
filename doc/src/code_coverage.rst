@@ -94,8 +94,8 @@ the top of the repository, with the ``gcov`` that belongs to your compiler:
 
 .. code-block:: bash
 
-   gcovr --root . <builddir> --filter 'mpisppy/aphfw_cpp/' \
-       --exclude 'mpisppy/aphfw_cpp/tests/' \
+   gcovr --root . <builddir> --filter 'mpisppy/cpp/' \
+       --exclude 'mpisppy/cpp/aphfw/tests/' \
        --exclude '.*/CLI11\.hpp' --exclude '.*/json\.hpp' --txt -
 
 Tips

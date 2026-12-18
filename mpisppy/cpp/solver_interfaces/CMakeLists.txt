@@ -7,7 +7,7 @@
 # full copyright and license information.
 ###############################################################################
 # ================================
-# aphfw_cpp/solver_interfaces/CMakeLists.txt
+# mpisppy/cpp/solver_interfaces/CMakeLists.txt
 # ================================
 
 # -----------------------
@@ -23,9 +23,9 @@ add_library(solver_common STATIC ${SOLVER_COMMON_SRCS})
 
 target_include_directories(solver_common
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}           # aphfw_cpp/solver_interfaces
-        ${CMAKE_CURRENT_SOURCE_DIR}/..        # aphfw_cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../utils  # aphfw_cpp/utils for timer.hpp, etc.
+        ${CMAKE_CURRENT_SOURCE_DIR}           # mpisppy/cpp/solver_interfaces
+        ${CMAKE_CURRENT_SOURCE_DIR}/..        # mpisppy/cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../utils  # mpisppy/cpp/utils for timer.hpp, etc.
 )
 
 target_link_libraries(solver_common PUBLIC aph_utils)

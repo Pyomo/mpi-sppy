@@ -8,17 +8,17 @@
 ###############################################################################
 # pip build of the aphfw_cpp module, the compiled FW-APH hub for mpi-sppy.
 #
-# In mpi-sppy this directory is mpisppy/aphfw_cpp, and the module is optional:
-# mpi-sppy's own install compiles nothing.  python -m mpisppy.aphfw_cpp.build
+# In mpi-sppy this directory is mpisppy/cpp, and the module is optional:
+# mpi-sppy's own install compiles nothing.  python -m mpisppy.cpp.build
 # builds and installs it with checks; the raw form names the solver and its
 # home, e.g. for Gurobi:
 #
-#   CXX=mpicxx pip install ./mpisppy/aphfw_cpp \
+#   CXX=mpicxx pip install ./mpisppy/cpp \
 #     -C cmake.define.USE_GUROBI=ON -C cmake.define.GUROBI_HOME=/path/to/gurobi/linux64
 #
 # or for CPLEX (USE_XPRESS and XPRESS_HOME likewise):
 #
-#   CXX=mpicxx pip install ./mpisppy/aphfw_cpp \
+#   CXX=mpicxx pip install ./mpisppy/cpp \
 #     -C cmake.define.USE_CPLEX=ON -C cmake.define.CPLEX_ROOT=/path/to/CPLEX_Studio2211
 #
 # (HiGHS likewise, with USE_HIGHS and HIGHS_HOME, the prefix holding

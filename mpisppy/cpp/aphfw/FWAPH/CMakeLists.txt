@@ -7,7 +7,7 @@
 # full copyright and license information.
 ###############################################################################
 # aph_core_<backend>: the FW-APH controller library. Everything the
-# aphfw_cpp module needs lives under aphfw_cpp/; the standalone
+# aphfw_cpp module needs lives under mpisppy/cpp/; the standalone
 # executables built on this library are in aph-fw's src/FWAPH.
 
 set(APH_SRCS
@@ -21,9 +21,9 @@ set(APH_SRCS
 
 set(APH_COMMON_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${CMAKE_CURRENT_SOURCE_DIR}/../utils
-    ${CMAKE_CURRENT_SOURCE_DIR}/../config    
+    ${PROJECT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/utils
+    ${PROJECT_SOURCE_DIR}/config
 )
 
 # --------------------------

@@ -19,7 +19,7 @@ What you need
 -------------
 
 * **A clone of mpi-sppy from GitHub.** The C++ sources are in
-  ``mpisppy/aphfw_cpp/`` of the repository; the package installed from
+  ``mpisppy/cpp/`` of the repository; the package installed from
   PyPI does not contain them. Install mpi-sppy from the clone
   (``pip install -e .`` in its root) and build from there.
 * **MPI and mpi4py** (see :ref:`Install mpi4py`). The module shares
@@ -49,18 +49,27 @@ Windows have not been tested.
 Building
 --------
 
+.. note::
+
+   In December 2026 the C++ sources moved from ``mpisppy/aphfw_cpp`` to
+   ``mpisppy/cpp``, so they can hold C++ other than FW-APH. The old
+   commands, ``python -m mpisppy.aphfw_cpp.build`` and
+   ``pip install ./mpisppy/aphfw_cpp``, no longer work; use the ones
+   below. A module already built from the old directory still works and
+   need not be rebuilt.
+
 From the root of your clone, in the Python environment where mpi-sppy and
 mpi4py are installed::
 
-   python -m mpisppy.aphfw_cpp.build --solver gurobi --solver-home /path/to/gurobi1302/linux64
+   python -m mpisppy.cpp.build --solver gurobi --solver-home /path/to/gurobi1302/linux64
 
 For CPLEX, the home is the ``CPLEX_Studio...`` directory::
 
-   python -m mpisppy.aphfw_cpp.build --solver cplex --solver-home /opt/ibm/ILOG/CPLEX_Studio2211
+   python -m mpisppy.cpp.build --solver cplex --solver-home /opt/ibm/ILOG/CPLEX_Studio2211
 
 For HiGHS, it is the installation prefix::
 
-   python -m mpisppy.aphfw_cpp.build --solver highs --solver-home /path/to/prefix
+   python -m mpisppy.cpp.build --solver highs --solver-home /path/to/prefix
 
 Without ``--solver``, the command uses whichever of ``GUROBI_HOME``,
 ``CPLEX_ROOT``, ``XPRESS_HOME`` (or ``XPRESSDIR``) or ``HIGHS_HOME`` is set in the
@@ -71,7 +80,7 @@ environment, and asks you to choose if more than one is set. The command:
    that mpi4py recorded at its own build, else the ``mpicxx`` in the same
    directory as the running ``python`` (as in a conda environment), else
    the one on ``PATH``;
-#. runs ``pip install`` on ``mpisppy/aphfw_cpp``, which compiles the
+#. runs ``pip install`` on ``mpisppy/cpp``, which compiles the
    module (about 20 seconds on the 8-core test machine) and installs it
    into the environment's ``site-packages``;
 #. imports the new module in a fresh interpreter and checks that it and
@@ -82,7 +91,7 @@ It prints each choice before acting on it, so ``--dry-run`` shows the
 solver, the compiler and the ``pip`` command without building anything.
 Arguments after ``--`` go to pip (e.g. ``-- -q``). Running the command
 again rebuilds the module and replaces the installed one, e.g. to switch
-solver. ``python -m mpisppy.aphfw_cpp.build --help`` lists the options.
+solver. ``python -m mpisppy.cpp.build --help`` lists the options.
 
 A successful build ends with lines like::
 
@@ -99,12 +108,12 @@ The command is a convenience over a plain pip build, which you can run
 yourself. ``CXX`` must be the ``mpicxx`` of mpi4py's MPI, and the solver
 and its home have to be named; there is no default solver::
 
-   CXX=mpicxx pip install ./mpisppy/aphfw_cpp \
+   CXX=mpicxx pip install ./mpisppy/cpp \
        -C cmake.define.USE_GUROBI=ON -C cmake.define.GUROBI_HOME=/path/to/gurobi1302/linux64
 
 For CPLEX (Xpress likewise, with ``USE_XPRESS`` and ``XPRESS_HOME``)::
 
-   CXX=mpicxx pip install ./mpisppy/aphfw_cpp \
+   CXX=mpicxx pip install ./mpisppy/cpp \
        -C cmake.define.USE_CPLEX=ON -C cmake.define.CPLEX_ROOT=/opt/ibm/ILOG/CPLEX_Studio2211
 
 This skips the checks, including the one for a mismatched MPI.
@@ -133,13 +142,13 @@ is an error, not a skip.
 The C++ tests
 ^^^^^^^^^^^^^
 
-For work on the C++ itself, ``mpisppy/aphfw_cpp/tests`` holds its own
+For work on the C++ itself, ``mpisppy/cpp/aphfw/tests`` holds its own
 tests: GoogleTest cases on small bundled problems, runs of the standalone
 driver ``main_aph_<solver>``, and tests of the Python bindings against the
 module the same build produces. They are built only on request, with CMake
 directly rather than pip::
 
-   cmake -S mpisppy/aphfw_cpp -B aphfw_build -DUSE_GUROBI=ON \
+   cmake -S mpisppy/cpp -B aphfw_build -DUSE_GUROBI=ON \
        -DGUROBI_HOME=/path/to/gurobi1302/linux64 -DCMAKE_CXX_COMPILER=mpicxx \
        -Dpybind11_DIR=$(python -m pybind11 --cmakedir) -DAPHFW_BUILD_TESTS=ON
    cmake --build aphfw_build --parallel
@@ -156,12 +165,12 @@ mpi-sppy's CI (the ``aphfw-highs`` job in
 ``.github/workflows/test_pr_and_main.yml``) tests only a HiGHS build, since
 HiGHS is the one solver whose C++ library needs no license. Changes to the
 C++, and in particular to a solver's backend in
-``mpisppy/aphfw_cpp/solver_interfaces/<solver>``, should also be tested
+``mpisppy/cpp/solver_interfaces/<solver>``, should also be tested
 with every licensed solver you have, by running the same steps locally.
 For each solver:
 
 #. Build and install the module for it (see `Building`_), e.g.
-   ``python -m mpisppy.aphfw_cpp.build --solver cplex --solver-home
+   ``python -m mpisppy.cpp.build --solver cplex --solver-home
    /opt/ibm/ILOG/CPLEX_Studio2211``. This replaces the module built for
    any other solver.
 #. Run the C++ tests from a build directory of its own, configured with
