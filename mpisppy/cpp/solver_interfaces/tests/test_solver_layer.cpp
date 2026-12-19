@@ -316,9 +316,10 @@ protected:
                                const std::string& name = "scen0", bool prox = false) {
     auto solver = load(name);
     W = w;
+    z.resize(w.size(), 0.0);
     solver->attach_W(W);
     solver->attach_z(z);
-    solver->set_rho(std::vector<double>(3, 1.0));
+    solver->set_rho(std::vector<double>(w.size(), 1.0));
     solver->set_WOn(true);
     if (prox) solver->set_proxOn(true);
     solver->fullObjectiveRebuild();
@@ -326,6 +327,23 @@ protected:
   }
   std::vector<double> W, z;
 };
+
+// The start set from the last solution reaches the MIP search, though the
+// objective changes in between: stopped at the root with no heuristics, where
+// a first solve has no incumbent (above), this one has the start.
+TEST_F(LinearUpdate, StartAtCurrentGivesTheMIPAnIncumbent) {
+  auto solver = built({0.0, 0.0}, "split");
+  EXPECT_FALSE(solver->setStartAtCurrent());  // nothing solved yet
+  solver->solve();
+  EXPECT_TRUE(solver->setStartAtCurrent());
+  W[0] = 1.0;
+  solver->fullObjectiveRebuild();
+  solver->stopAtRoot();
+  solver->setAcceptLimitStops(true);
+  const objAndBnd r = solver->solve();
+  EXPECT_TRUE(solver->lastSolveHasIncumbent());
+  EXPECT_TRUE(std::isfinite(r.obj)) << r.obj;
+}
 
 // Changing W and calling the update gives what a full rebuild at that W
 // gives.  W = (10, 0, 0) makes X2 the cheapest choice, (10, 10, 0) X3.

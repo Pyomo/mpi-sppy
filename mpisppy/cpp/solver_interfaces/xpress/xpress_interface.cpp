@@ -115,9 +115,6 @@ XpressInterface::XpressInterface(const std::string& scenarioName,
               "XPRSgetintattrib(MIPENTS)");
     isMIP_ = (mipents > 0);
 
-    // Allocate solution vector
-    solution_.assign(numVars, 0.0);
-
     // Get original linear objective coefficients
     fullC.assign(numVars, 0.0);
     xprsCheck(XPRSgetobj(prob_, fullC.data(), 0, numVars - 1),
@@ -628,6 +625,9 @@ void XpressInterface::interruptSolve() {
 }
 
 std::vector<double> XpressInterface::copyEntireSolution() const {
+  if (solution_.size() < static_cast<size_t>(numVars)) {
+    throw std::runtime_error("copyEntireSolution: no Xpress solution for " + scenarioName);
+  }
   return std::vector<double>(solution_.begin(), solution_.begin() + numVars);
 }
 
@@ -640,7 +640,7 @@ void XpressInterface::extractNonantSolution(std::vector<double>& nonantSolution)
   int j = 0;
   for (const auto& [nd, indexList] : nonantIndexes) {
     for (const auto& i : indexList) {
-      nonantSolution[j++] = solution_[i];
+      nonantSolution[j++] = solution_.at(i);
     }
   }
 }
@@ -655,7 +655,7 @@ void XpressInterface::extractNodeSolution(const std::string nodeName,
   }
   int j = 0;
   for (const auto& i : nI) {
-    nodeSolution[j++] = solution_[i];
+    nodeSolution[j++] = solution_.at(i);
   }
 }
 
@@ -689,17 +689,19 @@ void XpressInterface::exportModel(const std::string fname) {
 }
 
 bool XpressInterface::setStartAtCurrent() {
-  // Load the current LP solution as a warm start
-  if (solution_.empty()) return false;
+  if (solution_.empty()) return false;  // nothing solved yet
 
-  // For LP problems, XPRSloadlpsol can provide a warm start
   int ncols = 0;
   XPRSgetintattrib(prob_, XPRS_COLS, &ncols);
   if (static_cast<int>(solution_.size()) < ncols) return false;
 
-  int status = 0;
+  if (isMIP_) {
+    // The MIP search takes no start from XPRSloadlpsol.
+    return XPRSaddmipsol(prob_, ncols, solution_.data(), nullptr, "fromCurrent") == 0;
+  }
+  int status = 0;  // nonzero if the solution was not loaded
   int ret = XPRSloadlpsol(prob_, solution_.data(), nullptr, nullptr, nullptr, &status);
-  return (ret == 0);
+  return ret == 0 && status == 0;
 }
 
 void XpressInterface::setLogFile(const std::string fileName) {

@@ -84,7 +84,7 @@ protected:
   std::vector<std::string> varNames_;
 
   // Most-recent solution (updated after each solve)
-  mutable std::vector<double> solution_;
+  mutable std::vector<double> solution_;  // all columns; empty until a solve gives one
 
   void _buildNonantsMaps();
   void clearModel() override;
