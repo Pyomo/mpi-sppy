@@ -10,7 +10,6 @@
 #include <ilcplex/ilocplex.h>
 #include <string>
 #include <iostream>
-#include <cmath>
 #include <exception>
 #include <limits>
 #include <stdexcept>
@@ -353,6 +352,7 @@ objAndBnd CPLEXInterface::solve() {
   SolveEnd end = SolveEnd::optimal;
   bool hasIncumbent = true;
 
+  startSolve();
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
@@ -392,12 +392,10 @@ objAndBnd CPLEXInterface::solve() {
       end = limitStop ? SolveEnd::limit : SolveEnd::other;
     }
     constexpr double inf = std::numeric_limits<double>::infinity();
-    // CPLEX reports a bound at or past CPX_INFBOUND before it has one
     auto bestBound = [&]() {
       if (!cplex.isMIP()) return -inf;
       try {
-        const double b = cplex.getBestObjValue();
-        return (std::isfinite(b) && b > -CPX_INFBOUND) ? b : -inf;
+        return static_cast<double>(cplex.getBestObjValue());
       } catch (const IloException&) {
         return -inf;
       }

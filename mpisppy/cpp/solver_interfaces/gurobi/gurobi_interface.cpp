@@ -305,6 +305,7 @@ objAndBnd GurobiInterface::solve() {
   SolveEnd end = SolveEnd::optimal;
   bool hasIncumbent = true;
 
+  startSolve();
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
@@ -357,23 +358,19 @@ objAndBnd GurobiInterface::solve() {
     if (status == GRB_OPTIMAL) {
       obj = model->get(GRB_DoubleAttr_ObjVal);
       bound = model->get(GRB_DoubleAttr_ObjBound);
+    } else if (limitStop && acceptLimitStops_) {
+      // setAcceptLimitStops(true): any limit, with or without an incumbent.
+      // A continuous solve stopped early has no bound.
+      constexpr double inf = std::numeric_limits<double>::infinity();
+      end = SolveEnd::limit;
+      hasIncumbent = model->get(GRB_IntAttr_SolCount) > 0;
+      obj = hasIncumbent ? model->get(GRB_DoubleAttr_ObjVal) : inf;
+      bound = model->get(GRB_IntAttr_IsMIP) ? model->get(GRB_DoubleAttr_ObjBound) : -inf;
     } else if (status == GRB_TIME_LIMIT &&
       model->get(GRB_IntAttr_SolCount) > 0) {
       obj = model->get(GRB_DoubleAttr_ObjVal);
       bound = model->get(GRB_DoubleAttr_ObjBound);
       end = SolveEnd::limit;
-    } else if (limitStop && acceptLimitStops_) {
-      // setAcceptLimitStops(true): any limit, with or without an incumbent.
-      constexpr double inf = std::numeric_limits<double>::infinity();
-      end = SolveEnd::limit;
-      hasIncumbent = model->get(GRB_IntAttr_SolCount) > 0;
-      obj = hasIncumbent ? model->get(GRB_DoubleAttr_ObjVal) : inf;
-      bound = -inf;
-      if (model->get(GRB_IntAttr_IsMIP)) {
-        // Gurobi reports -GRB_INFINITY before it has a bound
-        const double b = model->get(GRB_DoubleAttr_ObjBound);
-        if (std::isfinite(b) && b > -GRB_INFINITY) bound = b;
-      }
     } else if (status == GRB_SUBOPTIMAL &&
       model->get(GRB_IntAttr_SolCount) > 0) {
       // Retry cascade for SUBOPTIMAL: try presolve off, then aggressive scaling

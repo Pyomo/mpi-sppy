@@ -9,7 +9,6 @@
 #include "highs_interface.hpp"
 #include <string>
 #include <iostream>
-#include <cmath>
 #include <exception>
 #include <limits>
 #include <algorithm>
@@ -261,6 +260,7 @@ void HiGHSInterface::_buildNonantsMaps() {
 objAndBnd HiGHSInterface::solve() {
   constexpr double inf = std::numeric_limits<double>::infinity();
 
+  startSolve();
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
@@ -330,19 +330,19 @@ objAndBnd HiGHSInterface::solve() {
   if (status == HighsModelStatus::kOptimal) {
     obj = info.objective_function_value;
     bound = isMIP ? info.mip_dual_bound : obj;
+  } else if (limitStop && acceptLimitStops_) {
+    // setAcceptLimitStops(true): any limit, with or without an incumbent.
+    // A continuous solve stopped early has no bound.
+    end = SolveEnd::limit;
+    hasIncumbent = haveSolution;
+    obj = haveSolution ? info.objective_function_value : inf;
+    bound = isMIP ? info.mip_dual_bound : -inf;
   } else if ((status == HighsModelStatus::kTimeLimit ||
               status == HighsModelStatus::kIterationLimit) && haveSolution) {
     obj = info.objective_function_value;
     // a continuous solve stopped early has no bound to offer
     bound = isMIP ? info.mip_dual_bound : -inf;
     end = SolveEnd::limit;
-  } else if (limitStop && acceptLimitStops_) {
-    // setAcceptLimitStops(true): any limit, with or without an incumbent.
-    end = SolveEnd::limit;
-    hasIncumbent = haveSolution;
-    obj = haveSolution ? info.objective_function_value : inf;
-    // HiGHS reports an infinite dual bound before it has one
-    bound = (isMIP && std::isfinite(info.mip_dual_bound)) ? info.mip_dual_bound : -inf;
   } else if (status == HighsModelStatus::kInfeasible ||
              status == HighsModelStatus::kUnboundedOrInfeasible) {
     if (tolerateInfeasible_) {

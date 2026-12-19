@@ -59,6 +59,8 @@ a setter call.
 (Note as of Feb 20, 2026: I might be calling fullObjectiveRebuild too often.)
 */
 
+#include <cmath>
+#include <limits>
 #include <atomic>
 #include <map>
 #include <string>
@@ -133,7 +135,9 @@ public:
   // (time, node, iteration, work, solution count, objective target) is a
   // result, with or without an incumbent: obj is +infinity when there is no
   // incumbent, and bnd is the solver's best bound, or -infinity when it has
-  // none (a MIP stopped before its root LP, or a continuous solve).
+  // none (a MIP stopped before its root LP, or a continuous solve).  A memory
+  // limit is not one of these limits.  lastSolveEnd() is "other" after a solve
+  // that threw.
   void setAcceptLimitStops(const bool accept) { acceptLimitStops_ = accept; }
   bool acceptsLimitStops() const { return acceptLimitStops_; }
   SolveEnd lastSolveEnd() const { return lastSolveEnd_; }
@@ -183,6 +187,7 @@ public:
   // Must be called before any solves; caller should call fullObjectiveRebuild() after.
   void scaleObjective(double factor) {
     for (auto& c : fullC) c *= factor;
+    objectiveBuilt_ = false;  // the solver still has the unscaled objective
   }
 
   // Objective cutoff constraint for FW inner loop (only used by Grad subclasses).
@@ -372,10 +377,22 @@ protected:
   bool writeDebugFiles_ = true;
   SolveEnd lastSolveEnd_ = SolveEnd::other;
   bool lastSolveHasIncumbent_ = false;
-  // Records the end of a solve that returns a result; returns its arguments.
+  // Called first by each child's solve(), so that a solve that throws does not
+  // leave the end of the one before it.
+  void startSolve() {
+    lastSolveEnd_ = SolveEnd::other;
+    lastSolveHasIncumbent_ = false;
+  }
+  // Records the end of a solve that returns a result; returns obj and bnd.
+  // Before a solver has a bound it reports its own stand-in for infinity (1e20
+  // or more in size, in all four); with setAcceptLimitStops(true) that is
+  // returned as -infinity.
   objAndBnd endSolve(SolveEnd end, bool hasIncumbent, double obj, double bnd) {
     lastSolveEnd_ = end;
     lastSolveHasIncumbent_ = hasIncumbent;
+    if (acceptLimitStops_ && !(std::abs(bnd) < 1e20)) {
+      bnd = -std::numeric_limits<double>::infinity();
+    }
     return objAndBnd{obj, bnd};
   }
 

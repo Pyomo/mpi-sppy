@@ -11,7 +11,6 @@
 #include <iostream>
 #include <sstream>
 #include <exception>
-#include <cmath>
 #include <limits>
 #include <numeric>
 #include <fstream>
@@ -383,15 +382,33 @@ objAndBnd XpressInterface::solve() {
   SolveEnd end = SolveEnd::optimal;
   bool hasIncumbent = true;
 
+  startSolve();
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
     return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
   }
+  // A solve stopped early leaves the problem presolved and mid-search.  Then
+  // XPRSchgobj fails, XPRSchgbounds is ignored by the next solve, and the next
+  // solve resumes the old search, so the guard also postsolves, on every exit
+  // path.  Not after a stop on the MIP gap, which ends the search.
   struct SolveScope {
     std::atomic<bool>& flag;
-    ~SolveScope() { flag.store(false, std::memory_order_relaxed); }
-  } solveScope{solveInProgress};
+    XPRSprob prob;
+    const std::string& name;
+    ~SolveScope() {
+      flag.store(false, std::memory_order_relaxed);
+      int stopstatus = 0;
+      if (XPRSgetintattrib(prob, XPRS_STOPSTATUS, &stopstatus) == 0 &&
+          (stopstatus == 0 || stopstatus == XPRS_STOP_MIPGAP)) {
+        return;
+      }
+      if (XPRSpostsolve(prob) != 0) {
+        std::cerr << "Warning: XPRSpostsolve failed for '" << name
+                  << "' after a stopped solve\n";
+      }
+    }
+  } solveScope{solveInProgress, prob_, scenarioName};
   solveInProgress.store(true, std::memory_order_relaxed);
 
   // Detect a user interrupt (interruptSolve) after an optimize call; the
@@ -413,6 +430,9 @@ objAndBnd XpressInterface::solve() {
         stopstatus == XPRS_STOP_ITERLIMIT || stopstatus == XPRS_STOP_SOLLIMIT) {
       return 2;
     }
+#ifdef XPRS_STOP_WORKLIMIT  // in case an older xprs.h lacks it
+    if (stopstatus == XPRS_STOP_WORKLIMIT) return 2;
+#endif
     return 0;
   };
 
@@ -442,14 +462,11 @@ objAndBnd XpressInterface::solve() {
                   mipstatus == XPRS_MIP_LP_OPTIMAL ||
                   mipstatus == XPRS_MIP_LP_NOT_OPTIMAL)) {
         // setAcceptLimitStops(true): stopped by a limit with no incumbent.
-        // Xpress reports a bound at or past XPRS_PLUSINFINITY before it has one.
         end = SolveEnd::limit;
         hasIncumbent = false;
         obj = inf;
-        double b = -inf;
-        xprsCheck(XPRSgetdblattrib(prob_, XPRS_BESTBOUND, &b),
+        xprsCheck(XPRSgetdblattrib(prob_, XPRS_BESTBOUND, &bound),
                   "XPRSgetdblattrib(BESTBOUND)");
-        bound = (std::isfinite(b) && b > -XPRS_PLUSINFINITY) ? b : -inf;
       } else if (mipstatus == XPRS_MIP_INFEAS) {
         throw std::runtime_error("Model infeasible (MIP) for " + scenarioName);
       } else if (mipstatus == XPRS_MIP_UNBOUNDED) {
