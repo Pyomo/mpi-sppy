@@ -41,6 +41,7 @@
 #include "solver_interfaces/cplex/cplex_interface.hpp"
 #elif defined(USE_XPRESS)
 #include <xprs.h>
+#include "solver_interfaces/xpress/nl_xpress.hpp"
 #include "solver_interfaces/xpress/xpress_interface.hpp"
 #elif defined(USE_HIGHS)
 #include "solver_interfaces/highs/highs_interface.hpp"
@@ -124,9 +125,9 @@ public:
     noHeuristics();
     setXpressDblControl(XPRS_TIMELIMIT, 1e-9);
   }
-  void stopLP() {
+  void stopLP(int iterations = 1) {
     setXpressIntControl(XPRS_PRESOLVE, 0);
-    setXpressIntControl(XPRS_LPITERLIMIT, 1);
+    setXpressIntControl(XPRS_LPITERLIMIT, iterations);
   }
 #ifdef XPRS_STOP_WORKLIMIT
   void stopOnWork() {
@@ -274,6 +275,41 @@ TEST(SolverLayer, WorkLimitIsALimit) {
 }
 #endif
 
+#if defined(USE_XPRESS)
+// Without the option, a continuous solve stopped before it has a solution is
+// an error, as with HiGHS, and leaves neither zeros nor the last solve's point to be read.
+TEST(SolverLayer, XpressStoppedLPWithNoSolutionThrows) {
+  auto first = load("cover_lp");
+  first->stopLP();
+  EXPECT_NE(solveError(*first).find("no solution"), std::string::npos);
+  EXPECT_FALSE(first->lastSolveHasIncumbent());
+  EXPECT_THROW(first->copyEntireSolution(), std::runtime_error);
+  EXPECT_FALSE(first->setStartAtCurrent());
+
+  auto second = load("cover_lp");
+  second->solve();
+  EXPECT_NO_THROW(second->copyEntireSolution());
+  // a new objective, so that the last basis is not already optimal
+  const size_t n = second->getNonantDenseIndexesConst().size();
+  std::vector<double> W(n), z(n, 0.0);
+  for (size_t i = 0; i < n; ++i) W[i] = i % 2 ? 50.0 : -0.5;
+  second->attach_W(W);
+  second->attach_z(z);
+  second->set_rho(std::vector<double>(n, 1.0));
+  second->set_WOn(true);
+  second->fullObjectiveRebuild();
+  second->stopLP(0);
+  EXPECT_NE(solveError(*second).find("no solution"), std::string::npos);
+  EXPECT_THROW(second->copyEntireSolution(), std::runtime_error);
+}
+
+TEST(SolverLayer, XpressNLHasNoSolutionBeforeASolve) {
+  XpressNL nl("data/scen0", "");
+  EXPECT_THROW(nl.copyEntireSolution(), std::runtime_error);
+  EXPECT_FALSE(nl.setStartAtCurrent());
+}
+#endif
+
 // The option does not make an infeasible model a result.
 TEST(SolverLayer, InfeasibleStillThrowsWhenAsked) {
   auto solver = load("infeasible");
@@ -330,7 +366,9 @@ protected:
 
 // The start set from the last solution reaches the MIP search, though the
 // objective changes in between: stopped at the root with no heuristics, where
-// a first solve has no incumbent (above), this one has the start.
+// a first solve has no incumbent (above), this one has the start.  Gurobi and
+// CPLEX reuse their last solution unasked, so for them this does not show that
+// setStartAtCurrent did it.
 TEST_F(LinearUpdate, StartAtCurrentGivesTheMIPAnIncumbent) {
   auto solver = built({0.0, 0.0}, "split");
   EXPECT_FALSE(solver->setStartAtCurrent());  // nothing solved yet

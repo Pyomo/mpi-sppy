@@ -38,7 +38,8 @@ public:
   XpressNL& operator=(XpressNL&&) = default;
 
   void addANewr(const std::vector<double>& r);
-  std::vector<double> copyEntireSolution() const override;
+  // copyEntireSolution needs no override: it returns the first numVars
+  // columns, which are the x vars.
 
   std::vector<std::unique_ptr<const std::vector<double>>>& get_R() { return R; }
 

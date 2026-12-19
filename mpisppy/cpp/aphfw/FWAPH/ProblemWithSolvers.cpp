@@ -498,10 +498,11 @@ void ProblemWithSolvers::doProxSolve(std::vector<double>& x,
     return;  // shutdown in progress; both keep their old values and are discarded
   }
 
-  // Before the rebuild, which changes the model: the start is read from the
-  // solver's last solution, and there is none on the first solve, nor after
-  // anything has modified the model since the last one (a bounds update, for
-  // instance), and then the solve starts cold.
+  // Before the rebuild, which changes the model: the start is the solver's
+  // last solution.  There is none on the first solve, and then the solve
+  // starts cold.  Some solvers also drop it when the model is modified (by a
+  // bounds update, for instance); those that keep it may find it infeasible,
+  // and then ignore it.
   lastProxHadStart_ = proxWarmStart_ && proxSolver->setStartAtCurrent();
 
   // Picks up the current W, z and rho

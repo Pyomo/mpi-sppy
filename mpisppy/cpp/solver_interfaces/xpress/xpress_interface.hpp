@@ -83,8 +83,8 @@ protected:
   // Variable names (indexed by column index)
   std::vector<std::string> varNames_;
 
-  // Most-recent solution (updated after each solve)
-  mutable std::vector<double> solution_;  // all columns; empty until a solve gives one
+  // All columns, from the last solve that gave a solution; empty until one does
+  std::vector<double> solution_;
 
   void _buildNonantsMaps();
   void clearModel() override;
@@ -101,7 +101,7 @@ private:
   void loadVarNames();
 
   // Helper to refresh solution_ from solver after a solve
-  void fetchSolution() const;
+  void fetchSolution();  // throws if there is none
 };
 
 #endif // XPRESS_INTERFACE_HPP

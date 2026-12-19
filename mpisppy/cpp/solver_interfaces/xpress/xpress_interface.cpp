@@ -362,14 +362,21 @@ double XpressInterface::getVarUB(int varIdx) const {
 }
 
 // ---- solve ----
-void XpressInterface::fetchSolution() const {
+void XpressInterface::fetchSolution() {
   int ncols = 0;
-  XPRSgetintattrib(prob_, XPRS_COLS, &ncols);
+  xprsCheck(XPRSgetintattrib(prob_, XPRS_COLS, &ncols), "XPRSgetintattrib(COLS)");
   solution_.resize(ncols);
 
-  // XPRSgetsolution works for both LP and MIP
-  int solstatus = 0;
-  XPRSgetsolution(prob_, &solstatus, solution_.data(), 0, ncols - 1);
+  // XPRSgetsolution works for both LP and MIP.  With no solution it returns 0
+  // and leaves the array as it was.
+  int solstatus = XPRS_SOLSTATUS_NOTFOUND;
+  const int ret = XPRSgetsolution(prob_, &solstatus, solution_.data(), 0, ncols - 1);
+  if (ret != 0 ||
+      (solstatus != XPRS_SOLSTATUS_OPTIMAL && solstatus != XPRS_SOLSTATUS_FEASIBLE)) {
+    solution_.clear();
+    xprsCheck(ret, "XPRSgetsolution");
+    throw std::runtime_error("Xpress stopped with no solution for " + scenarioName);
+  }
 }
 
 objAndBnd XpressInterface::solve() {
@@ -539,12 +546,13 @@ objAndBnd XpressInterface::solve() {
           obj = inf;
           bound = -inf;
         } else {
-        // Time limit or iteration limit — try to get best available
-        std::cerr << "Warning: Xpress LP unfinished for '" << scenarioName
-                  << "'; using best available solution\n";
+        // Time limit or iteration limit.  fetchSolution, below, throws if
+        // Xpress has no solution, which for an LP is what we have seen even
+        // when it stops at a feasible point.  A solution gives no bound.
+        std::cerr << "Warning: Xpress LP unfinished for '" << scenarioName << "'\n";
         xprsCheck(XPRSgetdblattrib(prob_, XPRS_LPOBJVAL, &obj),
                   "XPRSgetdblattrib(LPOBJVAL)");
-        bound = obj;
+        bound = -inf;
         }
       } else if (lpstatus == XPRS_LP_UNSOLVED) {
         // The retries failed too.  Like the HiGHS backend, use a solution if
