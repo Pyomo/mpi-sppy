@@ -351,21 +351,26 @@ objAndBnd GurobiInterface::solve() {
       interrupted.store(true, std::memory_order_relaxed);
       return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
     }
-    const bool limitStop =
-        status == GRB_TIME_LIMIT || status == GRB_NODE_LIMIT ||
-        status == GRB_ITERATION_LIMIT || status == GRB_SOLUTION_LIMIT ||
-        status == GRB_WORK_LIMIT || status == GRB_USER_OBJ_LIMIT;
-    if (status == GRB_OPTIMAL) {
-      obj = model->get(GRB_DoubleAttr_ObjVal);
-      bound = model->get(GRB_DoubleAttr_ObjBound);
-    } else if (limitStop && acceptLimitStops_) {
-      // setAcceptLimitStops(true): any limit, with or without an incumbent.
-      // A continuous solve stopped early has no bound.
+    auto limitStop = [&]() {
+      return status == GRB_TIME_LIMIT || status == GRB_NODE_LIMIT ||
+             status == GRB_ITERATION_LIMIT || status == GRB_SOLUTION_LIMIT ||
+             status == GRB_WORK_LIMIT || status == GRB_USER_OBJ_LIMIT;
+    };
+    // setAcceptLimitStops(true): the result of a solve stopped by any limit,
+    // with or without an incumbent.  A continuous solve stopped early has no
+    // bound.
+    auto takeLimitStop = [&]() {
       constexpr double inf = std::numeric_limits<double>::infinity();
       end = SolveEnd::limit;
       hasIncumbent = model->get(GRB_IntAttr_SolCount) > 0;
       obj = hasIncumbent ? model->get(GRB_DoubleAttr_ObjVal) : inf;
       bound = model->get(GRB_IntAttr_IsMIP) ? model->get(GRB_DoubleAttr_ObjBound) : -inf;
+    };
+    if (status == GRB_OPTIMAL) {
+      obj = model->get(GRB_DoubleAttr_ObjVal);
+      bound = model->get(GRB_DoubleAttr_ObjBound);
+    } else if (limitStop() && acceptLimitStops_) {
+      takeLimitStop();
     } else if (status == GRB_TIME_LIMIT &&
       model->get(GRB_IntAttr_SolCount) > 0) {
       obj = model->get(GRB_DoubleAttr_ObjVal);
@@ -401,6 +406,17 @@ objAndBnd GurobiInterface::solve() {
                     << scenarioName << "'\n";
           break;
         }
+      }
+
+      // With setAcceptLimitStops(true), a retry that was itself stopped is
+      // reported as such; without it, as a bailout, like any failed retry.
+      if (acceptLimitStops_ && status == GRB_INTERRUPTED) {
+        interrupted.store(true, std::memory_order_relaxed);
+        return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
+      }
+      if (acceptLimitStops_ && limitStop()) {
+        takeLimitStop();
+        return endSolve(end, hasIncumbent, obj, bound);
       }
 
       obj = model->get(GRB_DoubleAttr_ObjVal);

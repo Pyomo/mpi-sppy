@@ -284,7 +284,9 @@ TEST(SolverLayer, InfeasibleStillThrowsWhenAsked) {
 
 // ---------------------------------------------------------------- debug files
 
-TEST(SolverLayer, NoDebugFilesWhenAskedNot) {
+// One test, not two, because both halves use the same file: ctest may run
+// tests at the same time.
+TEST(SolverLayer, DebugFilesOnlyWhenWanted) {
   namespace fs = std::filesystem;
   for (const char* f : {"model.ilp", "numeric_debug.lp", "xpress_unsolved_infeasible.lp"}) {
     fs::remove(f);
@@ -296,18 +298,13 @@ TEST(SolverLayer, NoDebugFilesWhenAskedNot) {
   EXPECT_FALSE(fs::exists("model.ilp"));
   EXPECT_FALSE(fs::exists("numeric_debug.lp"));
   EXPECT_FALSE(fs::exists("xpress_unsolved_infeasible.lp"));
-}
-
 #if defined(USE_GUROBI)
-// FW-APH relies on the files, so they are written unless asked not to.
-TEST(SolverLayer, DebugFilesByDefault) {
-  namespace fs = std::filesystem;
-  fs::remove("model.ilp");
+  // FW-APH relies on the files, so they are written unless asked not to.
   EXPECT_NE(solveError(*load("infeasible")), "");
   EXPECT_TRUE(fs::exists("model.ilp"));
   fs::remove("model.ilp");
-}
 #endif
+}
 
 // ---------------------------------------------------------- W-only update
 
@@ -436,6 +433,18 @@ TEST(SolverLayer, BoundsChangedAfterAStopTakeEffect) {
   fresh->setAcceptLimitStops(true);
   fresh->setNonantBounds(std::vector<double>(n, 1.0), std::vector<double>(n, 1.0));
   EXPECT_NEAR(bound, fresh->solve().bnd, 1e-4);
+}
+
+// The caller owns W and z; resizing one must not become an out-of-bounds read.
+TEST_F(LinearUpdate, RefusedAfterWOrZIsResized) {
+  auto solver = built({0.0, 0.0, 0.0}, "cover_lp", true);
+  W.resize(2);
+  EXPECT_THROW(solver->updateNonantLinearObjective(), std::logic_error);
+  W.resize(3);
+  z.resize(2);
+  EXPECT_THROW(solver->updateNonantLinearObjective(), std::logic_error);
+  z.resize(3);
+  EXPECT_NO_THROW(solver->updateNonantLinearObjective());
 }
 
 TEST_F(LinearUpdate, RefusedAfterScaling) {

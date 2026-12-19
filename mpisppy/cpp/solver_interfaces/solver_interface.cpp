@@ -314,6 +314,12 @@ void SolverInterface::checkLinearUpdateAllowed() const {
   if (proxOn && !zPtr) {
     throw std::logic_error("updateNonantLinearObjective: proxOn=true but zPtr is null");
   }
+  // the caller owns W and z, and could have resized them since attaching them
+  const size_t n = static_cast<size_t>(totalNonantCount);
+  if ((WOn && WPtr->size() != n) || (proxOn && zPtr->size() != n)) {
+    throw std::logic_error("updateNonantLinearObjective for '" + scenarioName +
+                           "': W or z size mismatch vs totalNonantCount");
+  }
 }
 
 double SolverInterface::nonantLinearCoefficient(const size_t pos) const {
