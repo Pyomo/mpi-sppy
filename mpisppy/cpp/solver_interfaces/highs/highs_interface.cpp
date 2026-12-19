@@ -152,6 +152,7 @@ void HiGHSInterface::fullObjectiveRebuild() {
     }
 
     rhoChanged = false;
+    noteFullRebuild();
 
   } catch (const std::exception &e) {
     std::cerr << "std::exception in HiGHS fullObjectiveRebuild: " << e.what() << std::endl;
@@ -259,10 +260,11 @@ void HiGHSInterface::_buildNonantsMaps() {
 objAndBnd HiGHSInterface::solve() {
   constexpr double inf = std::numeric_limits<double>::infinity();
 
+  startSolve();
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
-    return objAndBnd{0.0, 0.0};
+    return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
   }
 
   const bool isMIP = hasIntegerCols();
@@ -313,24 +315,40 @@ objAndBnd HiGHSInterface::solve() {
     // interruptSolve() stopped the solve; the caller must check
     // wasInterrupted() and discard the result without extraction.
     interrupted.store(true, std::memory_order_relaxed);
-    return objAndBnd{0.0, 0.0};
+    return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
   }
 
+  const bool limitStop =
+      status == HighsModelStatus::kTimeLimit ||
+      status == HighsModelStatus::kIterationLimit ||
+      status == HighsModelStatus::kSolutionLimit ||
+      status == HighsModelStatus::kObjectiveBound ||
+      status == HighsModelStatus::kObjectiveTarget;
   double obj, bound;
+  SolveEnd end = SolveEnd::optimal;
+  bool hasIncumbent = true;
   if (status == HighsModelStatus::kOptimal) {
     obj = info.objective_function_value;
     bound = isMIP ? info.mip_dual_bound : obj;
+  } else if (limitStop && acceptLimitStops_) {
+    // setAcceptLimitStops(true): any limit, with or without an incumbent.
+    // A continuous solve stopped early has no bound.
+    end = SolveEnd::limit;
+    hasIncumbent = haveSolution;
+    obj = haveSolution ? info.objective_function_value : inf;
+    bound = isMIP ? info.mip_dual_bound : -inf;
   } else if ((status == HighsModelStatus::kTimeLimit ||
               status == HighsModelStatus::kIterationLimit) && haveSolution) {
     obj = info.objective_function_value;
     // a continuous solve stopped early has no bound to offer
     bound = isMIP ? info.mip_dual_bound : -inf;
+    end = SolveEnd::limit;
   } else if (status == HighsModelStatus::kInfeasible ||
              status == HighsModelStatus::kUnboundedOrInfeasible) {
     if (tolerateInfeasible_) {
       // No solution better than the cutoff (FW: no improving direction)
       infeasibleDueToCutoff_ = true;
-      return {0.0, 0.0};
+      return endSolve(SolveEnd::other, false, 0.0, 0.0);
     }
     throw std::runtime_error("HiGHS: '" + scenarioName + "' is " +
                              highs_->modelStatusToString(status));
@@ -340,6 +358,7 @@ objAndBnd HiGHSInterface::solve() {
     // The Gurobi backend's SUBOPTIMAL path: use what there is and say so.
     obj = info.objective_function_value;
     bound = isMIP ? info.mip_dual_bound : -inf;
+    end = SolveEnd::other;
     numericalBailout.store(true, std::memory_order_relaxed);
     std::cerr << "Warning: HiGHS ended '" << scenarioName << "' with status '"
               << highs_->modelStatusToString(status)
@@ -349,8 +368,26 @@ objAndBnd HiGHSInterface::solve() {
                              highs_->modelStatusToString(status) +
                              "' and no solution");
   }
-  solution_ = highs_->getSolution().col_value;
-  return objAndBnd{obj, bound};
+  if (hasIncumbent) {
+    solution_ = highs_->getSolution().col_value;
+  }
+  return endSolve(end, hasIncumbent, obj, bound);
+}
+
+void HiGHSInterface::updateNonantLinearObjective() {
+  checkLinearUpdateAllowed();
+  const size_t n = nonantDenseIndexes.size();
+  std::vector<HighsInt> cols(n);
+  std::vector<double> coefs(n);
+  for (size_t pos = 0; pos < n; ++pos) {
+    cols[pos] = static_cast<HighsInt>(nonantDenseIndexes[pos]);
+    coefs[pos] = nonantLinearCoefficient(pos);
+  }
+  if (n > 0) {
+    highsCheck(highs_->changeColsCost(static_cast<HighsInt>(n), cols.data(),
+                                      coefs.data()),
+               "changeColsCost");
+  }
 }
 
 // Called from the control thread to stop a solve in flight (best effort).

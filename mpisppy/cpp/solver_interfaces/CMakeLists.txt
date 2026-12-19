@@ -346,3 +346,7 @@ endif()
 if(NOT USE_GUROBI AND NOT USE_CPLEX AND NOT USE_XPRESS AND NOT USE_HIGHS)
     message(STATUS "solver_interfaces: no solver backend is ON; only solver_common will be built.")
 endif()
+
+if(APHFW_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()

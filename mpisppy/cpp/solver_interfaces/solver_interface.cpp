@@ -11,6 +11,7 @@
 #include <string>
 #include <iostream>
 #include <exception>
+#include <stdexcept>
 #include <chrono>
 //#include <format>
 
@@ -290,4 +291,40 @@ void SolverInterface::addXSquared() {
   // fullObjectiveRebuild will also require W/z depending on flags;
   // don’t enforce W/z here—let fullObjectiveRebuild decide.
   fullObjectiveRebuild();
+}
+
+void SolverInterface::checkLinearUpdateAllowed() const {
+  if (!objectiveBuilt_) {
+    throw std::logic_error("updateNonantLinearObjective for '" + scenarioName +
+                           "': the objective has not been built; call "
+                           "fullObjectiveRebuild() first");
+  }
+  if (rhoChanged) {
+    throw std::logic_error("updateNonantLinearObjective for '" + scenarioName +
+                           "': rho changed since the last fullObjectiveRebuild()");
+  }
+  if (proxOn != builtWithProx_) {
+    throw std::logic_error("updateNonantLinearObjective for '" + scenarioName +
+                           "': prox was turned on since the last "
+                           "fullObjectiveRebuild()");
+  }
+  if (WOn && !WPtr) {
+    throw std::logic_error("updateNonantLinearObjective: WOn=true but WPtr is null");
+  }
+  if (proxOn && !zPtr) {
+    throw std::logic_error("updateNonantLinearObjective: proxOn=true but zPtr is null");
+  }
+  // the caller owns W and z, and could have resized them since attaching them
+  const size_t n = static_cast<size_t>(totalNonantCount);
+  if ((WOn && WPtr->size() != n) || (proxOn && zPtr->size() != n)) {
+    throw std::logic_error("updateNonantLinearObjective for '" + scenarioName +
+                           "': W or z size mismatch vs totalNonantCount");
+  }
+}
+
+double SolverInterface::nonantLinearCoefficient(const size_t pos) const {
+  double c = fullC[static_cast<size_t>(nonantDenseIndexes[pos])];
+  if (WOn) c += (*WPtr)[pos];
+  if (proxOn) c -= rho[pos] * (*zPtr)[pos];
+  return c;
 }
