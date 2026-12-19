@@ -72,6 +72,7 @@ public:
   virtual void extractNodeSolution(const std::string nodeName,
                                    std::vector<double>& nodeSolution) const override;
   virtual void fullObjectiveRebuild() override;
+  void updateNonantLinearObjective() override;
   void applyBoundsToSolver() override;
   double getVarLB(int varIdx) const override;
   double getVarUB(int varIdx) const override;

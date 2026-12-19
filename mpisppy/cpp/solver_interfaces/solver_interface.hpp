@@ -59,6 +59,8 @@ a setter call.
 (Note as of Feb 20, 2026: I might be calling fullObjectiveRebuild too often.)
 */
 
+#include <cmath>
+#include <limits>
 #include <atomic>
 #include <map>
 #include <string>
@@ -85,6 +87,17 @@ struct objAndBnd {
   double obj;
   double bnd;
 };
+
+// How the last solve() ended, for a caller that asks; FW-APH does not.
+//   optimal      the solver proved optimality (within its gap)
+//   limit        a solver limit stopped it (time, node, iteration, work,
+//                solution count, objective target), with or without an
+//                incumbent: see lastSolveHasIncumbent()
+//   interrupted  interruptSolve() or the abort flag stopped it
+//   other        any other result solve() returns rather than throws: a
+//                numerical bailout (hasNumericalBailout()) or an infeasible
+//                model under an objective cutoff (isInfeasibleDueToCutoff())
+enum class SolveEnd { optimal, limit, interrupted, other };
 
 class NLCoeffs;  // forward
 
@@ -115,6 +128,26 @@ public:
     return abortFlagPtr && abortFlagPtr->load(std::memory_order_relaxed);
   }
   bool wasInterrupted() const { return interrupted.load(std::memory_order_relaxed); }
+
+  // Solves stopped by a solver limit.  Off (the default), solve() keeps its
+  // own rules: a MIP stopped by its time limit is a result only if it has an
+  // incumbent, and other stops throw.  On, a solve stopped by any solver limit
+  // (time, node, iteration, work, solution count, objective target) is a
+  // result, with or without an incumbent: obj is +infinity when there is no
+  // incumbent, and bnd is the solver's best bound, or -infinity when it has
+  // none (a MIP stopped before its root LP, or a continuous solve).  A memory
+  // limit is not one of these limits.  lastSolveEnd() is "other" after a solve
+  // that threw.
+  void setAcceptLimitStops(const bool accept) { acceptLimitStops_ = accept; }
+  bool acceptsLimitStops() const { return acceptLimitStops_; }
+  SolveEnd lastSolveEnd() const { return lastSolveEnd_; }
+  bool lastSolveHasIncumbent() const { return lastSolveHasIncumbent_; }
+
+  // Files written to the working directory when a solve fails (Gurobi's
+  // numeric_debug.lp and model.ilp, the latter after an IIS computation, and
+  // Xpress's xpress_unsolved_*.lp).  On by default.
+  void setWriteDebugFiles(const bool write) { writeDebugFiles_ = write; }
+  bool writesDebugFiles() const { return writeDebugFiles_; }
   virtual void interruptSolve() {}  // async-safe, best-effort; default no-op
   std::string getScenarioName() const {
     return scenarioName;
@@ -129,6 +162,13 @@ public:
   }
   // canonical, solver-specific full rebuild
   virtual void fullObjectiveRebuild() = 0;
+  // Set the linear objective coefficient of each nonant to what
+  // fullObjectiveRebuild() would give it (c + W, less rho * z with prox on),
+  // leaving everything else in the objective alone.  For a change of W or z
+  // only: it throws unless the objective was fully rebuilt since rho last
+  // changed and since prox was turned on.  Not for the Grad children, which
+  // set an objective of their own.
+  virtual void updateNonantLinearObjective() = 0;
 
   // Variable bounds on nonant variables (for reduced-costs bridge)
   void setNonantBounds(const std::vector<double>& lb, const std::vector<double>& ub);
@@ -147,6 +187,7 @@ public:
   // Must be called before any solves; caller should call fullObjectiveRebuild() after.
   void scaleObjective(double factor) {
     for (auto& c : fullC) c *= factor;
+    objectiveBuilt_ = false;  // the solver still has the unscaled objective
   }
 
   // Objective cutoff constraint for FW inner loop (only used by Grad subclasses).
@@ -329,6 +370,45 @@ protected:
   bool proxOn = false;
   bool rhoChanged = false;
   std::atomic<bool> numericalBailout{false};
+
+  // Limit stops, debug files and the end of the last solve (see the public
+  // blocks above).
+  bool acceptLimitStops_ = false;
+  bool writeDebugFiles_ = true;
+  SolveEnd lastSolveEnd_ = SolveEnd::other;
+  bool lastSolveHasIncumbent_ = false;
+  // Called first by each child's solve(), so that a solve that throws does not
+  // leave the end of the one before it.
+  void startSolve() {
+    lastSolveEnd_ = SolveEnd::other;
+    lastSolveHasIncumbent_ = false;
+  }
+  // Records the end of a solve that returns a result; returns obj and bnd.
+  // Before a solver has a bound it reports its own stand-in for infinity (1e20
+  // or more in size, in all four); with setAcceptLimitStops(true) that is
+  // returned as -infinity.
+  objAndBnd endSolve(SolveEnd end, bool hasIncumbent, double obj, double bnd) {
+    lastSolveEnd_ = end;
+    lastSolveHasIncumbent_ = hasIncumbent;
+    if (acceptLimitStops_ && !(std::abs(bnd) < 1e20)) {
+      bnd = -std::numeric_limits<double>::infinity();
+    }
+    return objAndBnd{obj, bnd};
+  }
+
+  // What updateNonantLinearObjective() checks.  Each child's
+  // fullObjectiveRebuild() calls noteFullRebuild() once it has succeeded.
+  bool objectiveBuilt_ = false;
+  bool builtWithProx_ = false;
+  void noteFullRebuild() {
+    objectiveBuilt_ = true;
+    builtWithProx_ = proxOn;
+  }
+  // Throws unless updateNonantLinearObjective() may run; see there.
+  void checkLinearUpdateAllowed() const;
+  // The linear objective coefficient fullObjectiveRebuild() gives the nonant
+  // at position pos of nonantDenseIndexes.
+  double nonantLinearCoefficient(size_t pos) const;
 
   // Cooperative abort state (see the public abort block above)
   const std::atomic<bool>* abortFlagPtr = nullptr;

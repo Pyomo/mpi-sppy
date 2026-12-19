@@ -145,8 +145,9 @@ The C++ tests
 For work on the C++ itself, ``mpisppy/cpp/aphfw/tests`` holds its own
 tests: GoogleTest cases on small bundled problems, runs of the standalone
 driver ``main_aph_<solver>``, and tests of the Python bindings against the
-module the same build produces. They are built only on request, with CMake
-directly rather than pip::
+module the same build produces. ``mpisppy/cpp/solver_interfaces/tests``
+holds GoogleTest cases for the solver layer alone. Both are built only on
+request, with CMake directly rather than pip::
 
    cmake -S mpisppy/cpp -B aphfw_build -DUSE_GUROBI=ON \
        -DGUROBI_HOME=/path/to/gurobi1302/linux64 -DCMAKE_CXX_COMPILER=mpicxx \

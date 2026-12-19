@@ -11,7 +11,6 @@
 #include <iostream>
 #include <sstream>
 #include <exception>
-#include <cmath>
 #include <limits>
 #include <numeric>
 #include <fstream>
@@ -334,6 +333,7 @@ void XpressInterface::fullObjectiveRebuild() {
     }
 
     rhoChanged = false;
+    noteFullRebuild();
 
   } catch (const std::runtime_error& e) {
     std::cerr << "Exception in Xpress fullObjectiveRebuild: " << e.what() << std::endl;
@@ -376,18 +376,39 @@ void XpressInterface::fetchSolution() const {
 }
 
 objAndBnd XpressInterface::solve() {
+  constexpr double inf = std::numeric_limits<double>::infinity();
   double obj = 0.0;
   double bound = 0.0;
+  SolveEnd end = SolveEnd::optimal;
+  bool hasIncumbent = true;
 
+  startSolve();
   interrupted.store(false, std::memory_order_relaxed);
   if (abortRequested()) {
     interrupted.store(true, std::memory_order_relaxed);
-    return objAndBnd{0.0, 0.0};
+    return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
   }
+  // A solve stopped early leaves the problem presolved and mid-search.  Then
+  // XPRSchgobj fails, XPRSchgbounds is ignored by the next solve, and the next
+  // solve resumes the old search, so the guard also postsolves, on every exit
+  // path.  Not after a stop on the MIP gap, which ends the search.
   struct SolveScope {
     std::atomic<bool>& flag;
-    ~SolveScope() { flag.store(false, std::memory_order_relaxed); }
-  } solveScope{solveInProgress};
+    XPRSprob prob;
+    const std::string& name;
+    ~SolveScope() {
+      flag.store(false, std::memory_order_relaxed);
+      int stopstatus = 0;
+      if (XPRSgetintattrib(prob, XPRS_STOPSTATUS, &stopstatus) == 0 &&
+          (stopstatus == 0 || stopstatus == XPRS_STOP_MIPGAP)) {
+        return;
+      }
+      if (XPRSpostsolve(prob) != 0) {
+        std::cerr << "Warning: XPRSpostsolve failed for '" << name
+                  << "' after a stopped solve\n";
+      }
+    }
+  } solveScope{solveInProgress, prob_, scenarioName};
   solveInProgress.store(true, std::memory_order_relaxed);
 
   // Detect a user interrupt (interruptSolve) after an optimize call; the
@@ -398,22 +419,52 @@ objAndBnd XpressInterface::solve() {
               "XPRSgetintattrib(STOPSTATUS)");
     return stopstatus == XPRS_STOP_USER;
   };
+  // Why the solve stopped, when a limit stopped it: 0 if not a limit, 1 for
+  // the MIP gap (which is optimal within the gap), 2 for any other limit.
+  auto limitStop = [&]() {
+    int stopstatus = 0;
+    xprsCheck(XPRSgetintattrib(prob_, XPRS_STOPSTATUS, &stopstatus),
+              "XPRSgetintattrib(STOPSTATUS)");
+    if (stopstatus == XPRS_STOP_MIPGAP) return 1;
+    if (stopstatus == XPRS_STOP_TIMELIMIT || stopstatus == XPRS_STOP_NODELIMIT ||
+        stopstatus == XPRS_STOP_ITERLIMIT || stopstatus == XPRS_STOP_SOLLIMIT) {
+      return 2;
+    }
+#ifdef XPRS_STOP_WORKLIMIT  // in case an older xprs.h lacks it
+    if (stopstatus == XPRS_STOP_WORKLIMIT) return 2;
+#endif
+    return 0;
+  };
 
   try {
     if (isMIP_) {
       xprsCheck(XPRSmipoptimize(prob_, ""), "XPRSmipoptimize");
       if (userStopped()) {
         interrupted.store(true, std::memory_order_relaxed);
-        return objAndBnd{0.0, 0.0};
+        return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
       }
 
       int mipstatus = 0;
       xprsCheck(XPRSgetintattrib(prob_, XPRS_MIPSTATUS, &mipstatus),
                 "XPRSgetintattrib(MIPSTATUS)");
 
+      const int limit = limitStop();
       if (mipstatus == XPRS_MIP_OPTIMAL || mipstatus == XPRS_MIP_SOLUTION) {
         xprsCheck(XPRSgetdblattrib(prob_, XPRS_MIPOBJVAL, &obj),
                   "XPRSgetdblattrib(MIPOBJVAL)");
+        xprsCheck(XPRSgetdblattrib(prob_, XPRS_BESTBOUND, &bound),
+                  "XPRSgetdblattrib(BESTBOUND)");
+        if (mipstatus == XPRS_MIP_SOLUTION && limit != 1) {
+          end = (limit == 2) ? SolveEnd::limit : SolveEnd::other;
+        }
+      } else if (acceptLimitStops_ && limit == 2 &&
+                 (mipstatus == XPRS_MIP_NO_SOL_FOUND ||
+                  mipstatus == XPRS_MIP_LP_OPTIMAL ||
+                  mipstatus == XPRS_MIP_LP_NOT_OPTIMAL)) {
+        // setAcceptLimitStops(true): stopped by a limit with no incumbent.
+        end = SolveEnd::limit;
+        hasIncumbent = false;
+        obj = inf;
         xprsCheck(XPRSgetdblattrib(prob_, XPRS_BESTBOUND, &bound),
                   "XPRSgetdblattrib(BESTBOUND)");
       } else if (mipstatus == XPRS_MIP_INFEAS) {
@@ -431,7 +482,7 @@ objAndBnd XpressInterface::solve() {
       xprsCheck(XPRSlpoptimize(prob_, ""), "XPRSlpoptimize");
       if (userStopped()) {
         interrupted.store(true, std::memory_order_relaxed);
-        return objAndBnd{0.0, 0.0};
+        return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
       }
 
       int lpstatus = 0;
@@ -462,7 +513,7 @@ objAndBnd XpressInterface::solve() {
           xprsCheck(ret, "XPRSlpoptimize (retry)");
           if (userStopped()) {
             interrupted.store(true, std::memory_order_relaxed);
-            return objAndBnd{0.0, 0.0};
+            return endSolve(SolveEnd::interrupted, false, 0.0, 0.0);
           }
           xprsCheck(XPRSgetintattrib(prob_, XPRS_LPSTATUS, &lpstatus),
                     "XPRSgetintattrib(LPSTATUS)");
@@ -483,12 +534,21 @@ objAndBnd XpressInterface::solve() {
       } else if (lpstatus == XPRS_LP_UNBOUNDED) {
         throw std::runtime_error("Model unbounded (LP) for " + scenarioName);
       } else if (lpstatus == XPRS_LP_UNFINISHED) {
+        end = (limitStop() == 2) ? SolveEnd::limit : SolveEnd::other;
+        if (acceptLimitStops_ && end == SolveEnd::limit) {
+          // a continuous solve stopped early has no bound to offer, and its
+          // point need not be feasible
+          hasIncumbent = false;
+          obj = inf;
+          bound = -inf;
+        } else {
         // Time limit or iteration limit — try to get best available
         std::cerr << "Warning: Xpress LP unfinished for '" << scenarioName
                   << "'; using best available solution\n";
         xprsCheck(XPRSgetdblattrib(prob_, XPRS_LPOBJVAL, &obj),
                   "XPRSgetdblattrib(LPOBJVAL)");
         bound = obj;
+        }
       } else if (lpstatus == XPRS_LP_UNSOLVED) {
         // The retries failed too.  Like the HiGHS backend, use a solution if
         // there is one and say so; otherwise write the problem for a repro.
@@ -503,9 +563,14 @@ objAndBnd XpressInterface::solve() {
                     "XPRSgetdblattrib(LPOBJVAL)");
           // a continuous solve that did not finish has no bound to offer
           bound = -std::numeric_limits<double>::infinity();
+          end = SolveEnd::other;
           numericalBailout.store(true, std::memory_order_relaxed);
           std::cerr << "Warning: all retries failed for '" << scenarioName
                     << "'; using Xpress's best solution (obj=" << obj << ")\n";
+        } else if (!writeDebugFiles_) {
+          throw std::runtime_error("Xpress could not solve " + scenarioName +
+                                   " (LPSTATUS=UNSOLVED, numerical trouble) and has"
+                                   " no solution");
         } else {
           std::string base = scenarioName.substr(scenarioName.find_last_of('/') + 1);
           std::string dumpName = "xpress_unsolved_" + base + ".lp";
@@ -526,14 +591,30 @@ objAndBnd XpressInterface::solve() {
     }
 
     // Fetch solution into solution_ vector
-    fetchSolution();
+    if (hasIncumbent) {
+      fetchSolution();
+    }
 
   } catch (const std::runtime_error& e) {
     std::cerr << "Xpress solve error: " << e.what() << std::endl;
     throw;
   }
 
-  return objAndBnd{obj, bound};
+  return endSolve(end, hasIncumbent, obj, bound);
+}
+
+void XpressInterface::updateNonantLinearObjective() {
+  checkLinearUpdateAllowed();
+  const size_t n = nonantDenseIndexes.size();
+  std::vector<int> cols(nonantDenseIndexes.begin(), nonantDenseIndexes.end());
+  std::vector<double> coefs(n);
+  for (size_t pos = 0; pos < n; ++pos) {
+    coefs[pos] = nonantLinearCoefficient(pos);
+  }
+  if (n > 0) {
+    xprsCheck(XPRSchgobj(prob_, static_cast<int>(n), cols.data(), coefs.data()),
+              "XPRSchgobj");
+  }
 }
 
 // Called from the control thread to stop a solve in flight (best effort).
