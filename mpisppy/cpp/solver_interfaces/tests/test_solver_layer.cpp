@@ -41,6 +41,7 @@
 #include "solver_interfaces/cplex/cplex_interface.hpp"
 #elif defined(USE_XPRESS)
 #include <xprs.h>
+#include "solver_interfaces/xpress/nl_xpress.hpp"
 #include "solver_interfaces/xpress/xpress_interface.hpp"
 #elif defined(USE_HIGHS)
 #include "solver_interfaces/highs/highs_interface.hpp"
@@ -124,9 +125,15 @@ public:
     noHeuristics();
     setXpressDblControl(XPRS_TIMELIMIT, 1e-9);
   }
-  void stopLP() {
+  // the same, with presolve left on
+  void stopAtRootPresolved() {
+    setXpressIntControl(XPRS_HEUREMPHASIS, 0);
+    setXpressIntControl(XPRS_CUTSTRATEGY, 0);
+    setXpressIntControl(XPRS_MAXNODE, 0);
+  }
+  void stopLP(int iterations = 1) {
     setXpressIntControl(XPRS_PRESOLVE, 0);
-    setXpressIntControl(XPRS_LPITERLIMIT, 1);
+    setXpressIntControl(XPRS_LPITERLIMIT, iterations);
   }
 #ifdef XPRS_STOP_WORKLIMIT
   void stopOnWork() {
@@ -274,6 +281,61 @@ TEST(SolverLayer, WorkLimitIsALimit) {
 }
 #endif
 
+#if defined(USE_XPRESS)
+// Without the option, a continuous solve stopped before it has a solution is
+// an error, as with HiGHS, and leaves neither zeros nor the last solve's point to be read.
+TEST(SolverLayer, XpressStoppedLPWithNoSolutionThrows) {
+  auto first = load("cover_lp");
+  first->stopLP();
+  EXPECT_NE(solveError(*first).find("no solution"), std::string::npos);
+  EXPECT_FALSE(first->lastSolveHasIncumbent());
+  EXPECT_THROW(first->copyEntireSolution(), std::runtime_error);
+  EXPECT_FALSE(first->setStartAtCurrent());
+
+  auto second = load("cover_lp");
+  second->solve();
+  EXPECT_NO_THROW(second->copyEntireSolution());
+  // a new objective, so that the last basis is not already optimal
+  const size_t n = second->getNonantDenseIndexesConst().size();
+  std::vector<double> W(n), z(n, 0.0);
+  for (size_t i = 0; i < n; ++i) W[i] = i % 2 ? 50.0 : -0.5;
+  second->attach_W(W);
+  second->attach_z(z);
+  second->set_rho(std::vector<double>(n, 1.0));
+  second->set_WOn(true);
+  second->fullObjectiveRebuild();
+  second->stopLP(0);
+  EXPECT_NE(solveError(*second).find("no solution"), std::string::npos);
+  EXPECT_THROW(second->copyEntireSolution(), std::runtime_error);
+}
+
+// A MIP stopped by a limit is still presolved, with fewer columns than the
+// model, when its incumbent is read.  Fixing the nonants makes presolve drop
+// columns; the start is the incumbent, so the whole point is known.
+TEST(SolverLayer, XpressStoppedMIPGivesEveryColumn) {
+  auto solver = load("split");
+  solver->solve();
+  const std::vector<double> x = solver->copyEntireSolution();
+  std::vector<double> nonants(solver->getNonantDenseIndexesConst().size());
+  solver->extractNonantSolution(nonants);
+  EXPECT_TRUE(solver->setStartAtCurrent());
+  solver->setNonantBounds(nonants, nonants);
+  solver->stopAtRootPresolved();
+  const objAndBnd r = solver->solve();
+  ASSERT_EQ(solver->lastSolveEnd(), SolveEnd::limit);
+  EXPECT_NEAR(r.obj, kSplitOptimum, 1e-6);
+  const std::vector<double> stopped = solver->copyEntireSolution();
+  ASSERT_EQ(stopped.size(), x.size());
+  for (size_t i = 0; i < x.size(); ++i) EXPECT_NEAR(stopped[i], x[i], 1e-6) << i;
+}
+
+TEST(SolverLayer, XpressNLHasNoSolutionBeforeASolve) {
+  XpressNL nl("data/scen0", "");
+  EXPECT_THROW(nl.copyEntireSolution(), std::runtime_error);
+  EXPECT_FALSE(nl.setStartAtCurrent());
+}
+#endif
+
 // The option does not make an infeasible model a result.
 TEST(SolverLayer, InfeasibleStillThrowsWhenAsked) {
   auto solver = load("infeasible");
@@ -316,9 +378,10 @@ protected:
                                const std::string& name = "scen0", bool prox = false) {
     auto solver = load(name);
     W = w;
+    z.resize(w.size(), 0.0);
     solver->attach_W(W);
     solver->attach_z(z);
-    solver->set_rho(std::vector<double>(3, 1.0));
+    solver->set_rho(std::vector<double>(w.size(), 1.0));
     solver->set_WOn(true);
     if (prox) solver->set_proxOn(true);
     solver->fullObjectiveRebuild();
@@ -326,6 +389,25 @@ protected:
   }
   std::vector<double> W, z;
 };
+
+// The start set from the last solution reaches the MIP search, though the
+// objective changes in between: stopped at the root with no heuristics, where
+// a first solve has no incumbent (above), this one has the start.  Gurobi and
+// CPLEX reuse their last solution unasked, so for them this does not show that
+// setStartAtCurrent did it.
+TEST_F(LinearUpdate, StartAtCurrentGivesTheMIPAnIncumbent) {
+  auto solver = built({0.0, 0.0}, "split");
+  EXPECT_FALSE(solver->setStartAtCurrent());  // nothing solved yet
+  solver->solve();
+  EXPECT_TRUE(solver->setStartAtCurrent());
+  W[0] = 1.0;
+  solver->fullObjectiveRebuild();
+  solver->stopAtRoot();
+  solver->setAcceptLimitStops(true);
+  const objAndBnd r = solver->solve();
+  EXPECT_TRUE(solver->lastSolveHasIncumbent());
+  EXPECT_TRUE(std::isfinite(r.obj)) << r.obj;
+}
 
 // Changing W and calling the update gives what a full rebuild at that W
 // gives.  W = (10, 0, 0) makes X2 the cheapest choice, (10, 10, 0) X3.

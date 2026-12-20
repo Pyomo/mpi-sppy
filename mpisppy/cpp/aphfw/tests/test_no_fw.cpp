@@ -127,7 +127,8 @@ TEST(NoFW, NonantBoundsReachProxSolver) {
     noFW.pws.updateNonantBounds({0.0, 0.0, 0.0}, {0.0, 1.0, 1.0});  // x1 = 0
     std::vector<double> x(3), xExport(3);
     noFW.pws.doProxSolve(x, xExport);
-    expectVec(x, {0.0, 1.0, 0.0});
+    // Xpress solves this QP by barrier and stops about 1e-5 from the minimizer.
+    expectVec(x, {0.0, 1.0, 0.0}, 1e-4);
 }
 
 // No FW object is created, so its accessors report "no FW solve" and the FW

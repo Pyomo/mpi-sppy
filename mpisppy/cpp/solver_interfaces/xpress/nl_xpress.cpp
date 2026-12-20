@@ -131,21 +131,3 @@ void XpressNL::addANewr(const std::vector<double>& r) {
     fullObjectiveRebuild();
   }
 }
-
-std::vector<double> XpressNL::copyEntireSolution() const {
-  // Return only the original x variables (not g variables)
-  // Fetch fresh solution from solver
-  int ncols = 0;
-  XPRSgetintattrib(prob_, XPRS_COLS, &ncols);
-  std::vector<double> fullSol(ncols);
-  XPRSgetlpsol(prob_, fullSol.data(), nullptr, nullptr, nullptr);
-
-  std::vector<double> returnVector(numVars);  // numVars == xSize for NL after parent ctor
-  for (int i = 0; i < xSize; ++i) {
-    returnVector[i] = fullSol[i];
-  }
-  // Also update the parent's solution_ so extractNonantSolution works
-  solution_.resize(ncols);
-  std::copy(fullSol.begin(), fullSol.end(), solution_.begin());
-  return returnVector;
-}
