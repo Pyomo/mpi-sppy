@@ -14,7 +14,11 @@ No actual solver is required.
 """
 
 import unittest
+from unittest.mock import patch
 
+import mpisppy.tests.examples.farmer as farmer
+from mpisppy.opt.ef import ExtensiveForm
+from mpisppy.utils.amalgamator import Amalgamator
 from mpisppy.utils.config import Config
 from mpisppy.utils.solver_spec import solver_specification
 
@@ -138,6 +142,96 @@ class TestSolverSpecificationListOfPrefixes(unittest.TestCase):
         cfg["solver_name"] = "glpk"
         sroot, name, opts = solver_specification(cfg, prefix=("",))
         self.assertEqual(name, "glpk")
+
+
+class TestEFMipgap(unittest.TestCase):
+    """--EF-mipgap reaches the options of every EF solve."""
+
+    def _cfg(self, **values):
+        cfg = Config()
+        cfg.popular_args()
+        cfg.EF_base()
+        for name, value in dict({"EF_solver_name": "cplex"}, **values).items():
+            cfg[name] = value
+        return cfg
+
+    def test_flag_is_used(self):
+        for prefix in ("EF", ["EF", ""]):
+            with self.subTest(prefix=prefix):
+                _, _, opts = solver_specification(self._cfg(EF_mipgap=0.25), prefix)
+                self.assertEqual(opts, {"mipgap": 0.25})
+
+    def test_flag_overrides_the_string(self):
+        cfg = self._cfg(EF_mipgap=0.25, EF_solver_options="threads=2 mipgap=0.5")
+        _, _, opts = solver_specification(cfg, "EF")
+        self.assertEqual(opts, {"threads": 2, "mipgap": 0.25})
+
+    def test_string_alone(self):
+        cfg = self._cfg(EF_solver_options="mipgap=0.5")
+        _, _, opts = solver_specification(cfg, "EF")
+        self.assertEqual(opts, {"mipgap": 0.5})
+
+    def test_used_when_only_the_general_solver_is_named(self):
+        cfg = self._cfg(EF_solver_name=None, solver_name="cplex", EF_mipgap=0.25)
+        _, _, opts = solver_specification(cfg, ["EF", ""])
+        self.assertEqual(opts, {"mipgap": 0.25})
+
+    def test_other_prefixes_do_not_get_it(self):
+        cfg = self._cfg(solver_name="cplex", EF_mipgap=0.25)
+        _, _, opts = solver_specification(cfg, "")
+        self.assertEqual(opts, {})
+
+
+class _Stop(Exception):
+    """Raised in place of a solve."""
+
+
+class _RecordingSolver:
+    def __init__(self):
+        self.options = {}
+
+    def solve(self, *args, **kwargs):
+        raise _Stop
+
+
+class TestEFOptionNames(unittest.TestCase):
+    """The EF solves give the solver its own names for mpi-sppy's options."""
+
+    # (solver, what {"mipgap": 0.25} becomes)
+    CASES = (("gurobi", {"mipgap": 0.25}),
+             ("appsi_highs", {"mip_rel_gap": 0.25}),
+             ("cplex", {"mip_tolerances_mipgap": 0.25}))
+
+    def test_extensive_form(self):
+        for name, expected in self.CASES:
+            with self.subTest(solver=name):
+                ef = ExtensiveForm({"solver": name}, farmer.scenario_names_creator(3),
+                                   farmer.scenario_creator,
+                                   scenario_creator_kwargs={"num_scens": 3},
+                                   suppress_warnings=True)
+                ef.solver = _RecordingSolver()
+                with self.assertRaises(_Stop):
+                    ef.solve_extensive_form(solver_options={"mipgap": 0.25})
+                self.assertEqual(ef.solver.options, expected)
+
+    def test_amalgamator(self):
+        for name, expected in self.CASES:
+            with self.subTest(solver=name):
+                cfg = Config()
+                cfg.EF2()
+                cfg.quick_assign("EF_2stage", bool, True)
+                cfg.num_scens = 3
+                cfg.EF_solver_name = name
+                cfg.EF_mipgap = 0.25
+                ama = Amalgamator(cfg, farmer.scenario_names_creator(3),
+                                  farmer.scenario_creator,
+                                  lambda cfg: {"num_scens": 3})
+                solver = _RecordingSolver()
+                with patch("mpisppy.utils.amalgamator.pyo.SolverFactory",
+                           return_value=solver):
+                    with self.assertRaises(_Stop):
+                        ama.run()
+                self.assertEqual(solver.options, expected)
 
 
 if __name__ == "__main__":

@@ -155,8 +155,9 @@ class ExtensiveForm(mpisppy.spbase.SPBase):
 
             Args:
                 solver_options (dict, optional):
-                    Dictionary of solver-specific options (e.g. Gurobi options,
-                    CPLEX options, etc.).
+                    Dictionary of solver options: the solver's own names, or
+                    mpi-sppy's ``mipgap``, ``absgap``, ``threads`` and
+                    ``time_limit``, which are translated to them.
                 tee (bool, optional):
                     If True, displays solver output. Default False.
                 reuse_instance (bool, optional):
@@ -209,7 +210,8 @@ class ExtensiveForm(mpisppy.spbase.SPBase):
 
         # Pass solver-specifiec (e.g. Gurobi, CPLEX) options
         if solver_options is not None:
-            for (opt, value) in solver_options.items():
+            for (opt, value) in sputils.translate_solver_options(
+                    solver_options, self.options["solver"]).items():
                 self.solver.options[opt] = value
 
         with sputils.solver_log_stream(log_stream_path, solve_keyword_args):

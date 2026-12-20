@@ -110,8 +110,9 @@ Because ``VSS = EEV - RP`` is a *difference* of two optimized values, the
 mipgap matters: if you solve with a loose gap, a small VSS can be dominated
 by that gap and is not trustworthy. When VSS is small relative to ``RP``,
 solve tightly, for example ``--EF-solver-options "mipgap=1e-7"``. (VSS
-inherits only the solver-options *string*; it does not read the separate
-``--EF-mipgap`` / ``--*-iter*-mipgap`` knobs or a ``--*-solver-options-file``.)
+inherits the solver-options *string* and, after an ``--EF`` run,
+``--EF-mipgap``; it does not read the ``--*-iter*-mipgap`` options or a
+``--*-solver-options-file``.)
 
 Exact vs. bracketed RP
 ~~~~~~~~~~~~~~~~~~~~~~~~
