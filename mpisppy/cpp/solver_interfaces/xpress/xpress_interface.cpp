@@ -363,8 +363,10 @@ double XpressInterface::getVarUB(int varIdx) const {
 
 // ---- solve ----
 void XpressInterface::fetchSolution() {
+  // XPRS_COLS would be the presolved count here if a limit stopped a MIP.
   int ncols = 0;
-  xprsCheck(XPRSgetintattrib(prob_, XPRS_COLS, &ncols), "XPRSgetintattrib(COLS)");
+  xprsCheck(XPRSgetintattrib(prob_, XPRS_ORIGINALCOLS, &ncols),
+            "XPRSgetintattrib(ORIGINALCOLS)");
   solution_.resize(ncols);
 
   // XPRSgetsolution works for both LP and MIP.  With no solution it returns 0
@@ -558,7 +560,8 @@ objAndBnd XpressInterface::solve() {
         // The retries failed too.  Like the HiGHS backend, use a solution if
         // there is one and say so; otherwise write the problem for a repro.
         int ncols = 0;
-        xprsCheck(XPRSgetintattrib(prob_, XPRS_COLS, &ncols), "XPRSgetintattrib(COLS)");
+        xprsCheck(XPRSgetintattrib(prob_, XPRS_ORIGINALCOLS, &ncols),
+                  "XPRSgetintattrib(ORIGINALCOLS)");
         std::vector<double> x(ncols);
         int solstatus = XPRS_SOLSTATUS_NOTFOUND;
         xprsCheck(XPRSgetsolution(prob_, &solstatus, x.data(), 0, ncols - 1),
@@ -700,7 +703,8 @@ bool XpressInterface::setStartAtCurrent() {
   if (solution_.empty()) return false;  // nothing solved yet
 
   int ncols = 0;
-  XPRSgetintattrib(prob_, XPRS_COLS, &ncols);
+  xprsCheck(XPRSgetintattrib(prob_, XPRS_ORIGINALCOLS, &ncols),
+            "XPRSgetintattrib(ORIGINALCOLS)");
   if (static_cast<int>(solution_.size()) < ncols) return false;
 
   if (isMIP_) {

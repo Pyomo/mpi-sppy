@@ -125,6 +125,12 @@ public:
     noHeuristics();
     setXpressDblControl(XPRS_TIMELIMIT, 1e-9);
   }
+  // the same, with presolve left on
+  void stopAtRootPresolved() {
+    setXpressIntControl(XPRS_HEUREMPHASIS, 0);
+    setXpressIntControl(XPRS_CUTSTRATEGY, 0);
+    setXpressIntControl(XPRS_MAXNODE, 0);
+  }
   void stopLP(int iterations = 1) {
     setXpressIntControl(XPRS_PRESOLVE, 0);
     setXpressIntControl(XPRS_LPITERLIMIT, iterations);
@@ -301,6 +307,26 @@ TEST(SolverLayer, XpressStoppedLPWithNoSolutionThrows) {
   second->stopLP(0);
   EXPECT_NE(solveError(*second).find("no solution"), std::string::npos);
   EXPECT_THROW(second->copyEntireSolution(), std::runtime_error);
+}
+
+// A MIP stopped by a limit is still presolved, with fewer columns than the
+// model, when its incumbent is read.  Fixing the nonants makes presolve drop
+// columns; the start is the incumbent, so the whole point is known.
+TEST(SolverLayer, XpressStoppedMIPGivesEveryColumn) {
+  auto solver = load("split");
+  solver->solve();
+  const std::vector<double> x = solver->copyEntireSolution();
+  std::vector<double> nonants(solver->getNonantDenseIndexesConst().size());
+  solver->extractNonantSolution(nonants);
+  EXPECT_TRUE(solver->setStartAtCurrent());
+  solver->setNonantBounds(nonants, nonants);
+  solver->stopAtRootPresolved();
+  const objAndBnd r = solver->solve();
+  ASSERT_EQ(solver->lastSolveEnd(), SolveEnd::limit);
+  EXPECT_NEAR(r.obj, kSplitOptimum, 1e-6);
+  const std::vector<double> stopped = solver->copyEntireSolution();
+  ASSERT_EQ(stopped.size(), x.size());
+  for (size_t i = 0; i < x.size(); ++i) EXPECT_NEAR(stopped[i], x[i], 1e-6) << i;
 }
 
 TEST(SolverLayer, XpressNLHasNoSolutionBeforeASolve) {
