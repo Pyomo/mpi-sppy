@@ -50,7 +50,8 @@ def solver_specification(cfg, prefix="", name_required=True):
     Returns:
         sroot (str): the root string found (or None)
         solver_name (str): the solver name (or None)
-        solver_options (dict): the options dictionary created from the string
+        solver_options (dict): the options dictionary created from the string,
+            with EF_mipgap, if it is set and "EF" is one of the prefixes
     """
 
     if isinstance(prefix, (list,tuple)):
@@ -75,4 +76,7 @@ def solver_specification(cfg, prefix="", name_required=True):
             # Leaving in underscores even though it might confuse command line users
             print(f"\nsolver name arguments checked in Config object = {idx_list}\n")
             raise RuntimeError("The Config object did not specify a solver")
+    # Like the other mipgap flags, --EF-mipgap overrides a mipgap in the string.
+    if "EF" in root_list and cfg.get("EF_mipgap") is not None:
+        solver_options = dict(solver_options or {}, mipgap=cfg["EF_mipgap"])
     return sroot, solver_name, solver_options
