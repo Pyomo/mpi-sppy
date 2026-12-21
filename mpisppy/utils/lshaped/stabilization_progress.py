@@ -69,6 +69,13 @@ class StabilizationProgress:
             return None
         return error, max(1., abs(evaluated), abs(estimated))
 
+    def reset(self):
+        """Give a newly certified reference a fresh progress window."""
+        self._finish()
+        self.bounds.clear()
+        self.pending = None
+        self.phase = None
+
     def observe(self, candidate, statuses):
         """Return an entry/exit reason, or None; never request extra evaluations."""
         if not self.window:

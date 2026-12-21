@@ -309,6 +309,9 @@ def _finish_master(master, decision, latest_bound=None, *, hub_drained=False):
     warmup = getattr(master.opt, 'reference_warmup', None)
     if warmup is not None and warmup.active:
         warmup.finish(decision['result'].get('termination') or 'stopped', continuing=False)
+    refresh = getattr(master.opt, 'reference_refresh', None)
+    if refresh is not None and refresh.active:
+        refresh.finish(decision['result'].get('termination') or 'stopped', continuing=False)
     # Local senders being idle says nothing about the hub's outgoing reply.
     # Keep acknowledging even a discarded evaluation until the hub confirms
     # every outgoing chunk has drained, then announce our own exit.
@@ -429,6 +432,9 @@ def master_driver(master):
     from mpisppy.utils.lshaped.interior import ReferenceWarmup
     warmup = ReferenceWarmup(owner)
     owner.reference_warmup = warmup
+    from mpisppy.utils.lshaped.reference_refresh import ReferenceRefresh
+    refresh = ReferenceRefresh(owner, stabilization)
+    owner.reference_refresh = refresh
     owner.best_master_solution = None
     owner.best_candidate_id = None
     candidate_id, latest_bound = 0, None
@@ -509,9 +515,18 @@ def master_driver(master):
                     and time.monotonic() >= options["_solve_deadline"])):
             _pause()
             continue
-        warming = warmup.active
-        if warming:
-            candidate = warmup.propose(candidate_id + 1 + neighborhood_master_count(options))
+        if getattr(master, 'reference', None) is not None:
+            stabilization.accept_reference(master.reference[1])
+        average = getattr(master, 'stabilization_average', None)
+        if average is not None:
+            stabilization.accept_average(average)
+        if not warmup.active and explicit_pending is None and refresh.begin():
+            # A prefetched solve predates the cuts this refresh may generate.
+            next_solve = None
+        warming, refreshing = warmup.active, refresh.active
+        if warming or refreshing:
+            search = warmup if warming else refresh
+            candidate = search.propose(candidate_id + 1 + neighborhood_master_count(options))
             if candidate is None:
                 continue
             candidate_id = candidate.candidate_id
@@ -591,7 +606,7 @@ def master_driver(master):
                     or original.incumbent_eligible != candidate.incumbent_eligible):
                 explicit_pending = original, point_snapshot
         separation_started = time.monotonic() if stabilized and stabilization.adaptation is not None else None
-        if warming:
+        if warming or refreshing:
             master.progress()
             stop = next((c for c in take_controls() if c.get('kind') == 'stop'), None)
             if stop is not None:
@@ -658,14 +673,20 @@ def master_driver(master):
                 master.progress()
                 _pause()
         owner.retain_incumbent(candidate, statuses, decision['result'])
+        refreshed = None
         if warming:
             warmup.accept(candidate, cuts, statuses, continuing=decision['kind'] != 'stop')
             if not warmup.active and warmup.stats['status'] == 'accepted':
                 stabilization.initialize()
+        elif refreshing:
+            refreshed = refresh.accept(candidate, cuts, statuses, continuing=decision['kind'] != 'stop')
         else:
             stabilization.accept_local(candidate, decision['result'])
             stabilization.accept_evaluation(candidate, statuses, iteration=decision['result']['iterations'])
         stabilization.accept_average(getattr(master, 'stabilization_average', None))
+        if refreshed is not None:
+            stabilization.install_refreshed_reference(refreshed)
+        refresh.observe(candidate, decision['result'])
         if proposal is not None or background:
             failures = [s["status"] for s in statuses if s["status"] != "optimal"]
             status = ("accepted" if decision["result"]["incumbent_id"] == candidate_id else
@@ -675,7 +696,7 @@ def master_driver(master):
                 objective = -objective
             owner.incumbent_evaluations.append(dict(source=candidate.source, status=status,
                                                    objective=objective, candidate_id=candidate_id))
-        elif not warming:
+        elif not warming and not refreshing:
             owner._source_due = True
         if decision["kind"] == "stop":
             _finish_master(master, decision, latest_bound, hub_drained=hub_drained)
@@ -883,7 +904,7 @@ class Coordinator:
         elif "interrupted" in statuses:
             # Optional policies can fail certification without ending main
             # separation, just as their auxiliary master solves can fail.
-            if candidate.phase not in ('incumbent', 'warmup'):
+            if candidate.phase not in ('incumbent', 'warmup', 'reference_refresh'):
                 self.termination = "recourse_limit"
         elif all(s == "optimal" for s in statuses) and candidate.incumbent_eligible:
             if candidate.master_cost is None:
@@ -950,7 +971,7 @@ def _report_evaluation(hub, coordinator, candidate, results, cut_counts, worker_
     owner = hub.opt
     label = (f'L-shaped evaluation {candidate.candidate_id} '
              f'({candidate.phase}, {candidate.source}, round {coordinator.iterations})')
-    if candidate.phase == 'warmup' or owner.options.get('display_progress', False):
+    if candidate.phase in ('warmup', 'reference_refresh') or owner.options.get('display_progress', False):
         counts = Counter(result.status.value for result in results)
         outcomes = ', '.join(f'{status}={count}' for status, count in sorted(counts.items()))
         global_toc(f'{label}: {outcomes or "no decomposed scenarios"}; '
@@ -960,7 +981,7 @@ def _report_evaluation(hub, coordinator, candidate, results, cut_counts, worker_
             global_toc(f'L-shaped LP recourse error: absolute={recourse["positive_error"]:.6g}, '
                        f'relative={recourse["relative_error"]:.6g}, '
                        f'consecutive acceptable rounds={recourse["consecutive_rounds"]}', True)
-    if candidate.phase == 'warmup' or owner.options.get('display_timing', False):
+    if candidate.phase in ('warmup', 'reference_refresh') or owner.options.get('display_timing', False):
         if worker_times:
             global_toc(f'{label}: recourse evaluation seconds across {len(worker_times)} active ranks: '
                        f'min={min(worker_times):.3f}, mean={sum(worker_times)/len(worker_times):.3f}, '
@@ -1106,7 +1127,7 @@ def hub_driver(hub):
                 advance_pool_iteration(owner, owner._lshaped_iteration)
             if getattr(owner, 'extensions', None) is not None:
                 owner.extobject.pre_solve_loop()
-            warmup_round = candidate.phase == 'warmup'
+            warmup_round = candidate.phase in ('warmup', 'reference_refresh')
             report_progress, report_timing = progress or warmup_round, timing or warmup_round
             if report_progress and hub.global_rank == 0:
                 global_toc(f'L-shaped evaluation {candidate.candidate_id} '
@@ -1156,7 +1177,7 @@ def hub_driver(hub):
                     references = [True] * len(channels)
             # Warm-up points seed stabilization only. Heuristic neighborhoods
             # use ordinary master solutions, without the margin restrictions.
-            if (not i and candidate.phase not in ('incumbent', 'warmup') and len(channels) > 1
+            if (not i and candidate.phase not in ('incumbent', 'warmup', 'reference_refresh') and len(channels) > 1
                     and reference_ready):
                 reference_point = replace(candidate, outer_bound=None,
                     values=candidate.screening_values or candidate.values,
@@ -1207,7 +1228,7 @@ def hub_driver(hub):
             _publish_bounds(hub, coordinator)
             # Warm-up objectives are not bounds; useful feasibility cuts can
             # leave both reported bounds unchanged without indicating a stall.
-            if candidate.phase not in ('incumbent', 'warmup'):
+            if candidate.phase not in ('incumbent', 'warmup', 'reference_refresh'):
                 if hub.determine_termination(screen_trace=False) and coordinator.termination is None:
                     coordinator.termination = 'optimal' if coordinator.gap_met() else 'stalled'
             if getattr(owner, 'extensions', None) is not None:

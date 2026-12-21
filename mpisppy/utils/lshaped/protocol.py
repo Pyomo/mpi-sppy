@@ -23,7 +23,7 @@ import numpy as np
 
 from mpisppy.utils.lshaped.data import EvaluationStatus
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MAX_EXACT_ID = 2**53 - 1
 # version, fingerprint (four 32-bit words), sequence, chunk, count, total size,
 # chunk size. JSON sizes are bytes (six bytes/word); numeric sizes are doubles.
@@ -265,8 +265,9 @@ class MasterCandidate:
     the outer bound still comes from optimization of the current master.
     ``phase='cut_refresh'`` requests only retained pool rows, with no solve,
     evaluation certificates, or bound/incumbent publication.
-    ``phase='warmup'`` certifies a reference through ordinary evaluation/cut
-    delivery, without publishing a bound or an incumbent.
+    ``phase='warmup'`` and ``phase='reference_refresh'`` certify references
+    through ordinary evaluation/cut delivery, without publishing bounds or
+    incumbents.
     """
     candidate_id: int
     values: tuple
@@ -300,9 +301,9 @@ class MasterCandidate:
                 raise LShapedProtocolError("Incorrect screening point dimensions")
         scalars = (*self.values, *self.eta_values, *self.screening_values, *self.screening_eta_values,
                    *(v for v in (self.master_cost, self.outer_bound) if v is not None))
-        if not all(math.isfinite(v) for v in scalars) or self.phase not in ("lp", "mip", "incumbent", "cut_refresh", "warmup"):
+        if not all(math.isfinite(v) for v in scalars) or self.phase not in ("lp", "mip", "incumbent", "cut_refresh", "warmup", "reference_refresh"):
             raise LShapedProtocolError("Invalid candidate values or phase")
-        if self.phase == 'warmup' and (self.outer_bound is not None or self.incumbent_eligible):
+        if self.phase in ('warmup', 'reference_refresh') and (self.outer_bound is not None or self.incumbent_eligible):
             raise LShapedProtocolError('Warm-up references cannot publish bounds or incumbents')
         if self.solve_status not in ("optimal", "limit") or not isinstance(self.incumbent_eligible, bool):
             raise LShapedProtocolError("Invalid master solve status/incumbent eligibility")

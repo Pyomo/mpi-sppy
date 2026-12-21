@@ -159,6 +159,14 @@ def validate_stabilization_options(options, embedded=()):
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value < 0):
             raise ValueError(f'{key} must be finite and nonnegative')
+    for key, minimum in (('stabilization_refresh_window', 0), ('stabilization_refresh_max_rounds', 1)):
+        value = options.setdefault(key, DEFAULTS[key])
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f'{key} must be an integer at least {minimum}')
+    key = 'stabilization_refresh_gap_fraction'
+    value = options.setdefault(key, DEFAULTS[key])
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f'{key} must be between zero and one')
     alpha = options.get('stabilization_alpha', .2)
     if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not math.isfinite(alpha) or not 0 < alpha < 1:
         raise ValueError('stabilization_alpha must be strictly between zero and one')
@@ -562,6 +570,26 @@ class SynchronousStabilizer:
     def has_reference(self):
         return self.reference is not None or self._retained_startup_reference is not None
 
+    def current_reference(self):
+        """Return the effective, complete reference without changing the model."""
+        reference = self.reference
+        if self._retained_startup_reference is not None:
+            weight = self.owner.options.get('stabilization_initial_reference_weight',
+                                            DEFAULTS['stabilization_initial_reference_weight'])
+            reference = (self._retained_startup_reference if reference is None or weight == 1.
+                         else (1-weight)*reference + weight*self._retained_startup_reference)
+        return None if reference is None else reference.copy()
+
+    def install_refreshed_reference(self, snapshot):
+        """Install a recourse-certified complete snapshot, never an incumbent."""
+        self.reference = np.asarray([snapshot[v] for v in self.variables], dtype='d')
+        if self._retained_startup_reference is not None:
+            self._retained_startup_reference = self.reference.copy()
+        self.raw_round_due = False
+        self.progress.reset()
+        self.stats.update(anchor_kind='refreshed', reference_initialization='reference_refresh')
+        self.stats['anchor_updates'] += 1
+
     def apply(self, outcome):
         """Separate in LP and MIP mode; fall back without an anchor or on recovery.
 
@@ -577,16 +605,7 @@ class SynchronousStabilizer:
             return False
         if not self.has_reference:
             return False
-        reference = self.reference
-        if self._retained_startup_reference is not None:
-            weight = self.owner.options.get('stabilization_initial_reference_weight',
-                                            DEFAULTS['stabilization_initial_reference_weight'])
-            # Later incumbent messages need not carry explicit-master
-            # auxiliaries. They cannot invalidate a complete certified seed.
-            if reference is None or weight == 1.:
-                reference = self._retained_startup_reference
-            else:
-                reference = (1-weight)*reference + weight*self._retained_startup_reference
+        reference = self.current_reference()
         values = np.asarray([v.value for v in self.variables], dtype='d')
         # Changing only eta would evaluate exactly the same policy twice.
         if np.array_equal(values[self._policy_positions], reference[self._policy_positions]):

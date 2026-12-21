@@ -189,7 +189,7 @@ The distributed L-shaped API and generic driver share these defaults:
    * - Stabilization
      - Enabled for affine masters without embedded scenarios, including grouped cuts; initial alpha .2, adaptive
    * - Reference initialization
-     - Fixed certified reference from a margin QP and economic LP; absolute target distance 1e-3
+     - Moving certified reference with occasional margin repair; absolute target distance 1e-5
    * - Neighborhood master
      - Off; when enabled, RENS then RINS, relative gap ceiling .05 with automatic absolute-gap tightening
    * - Cut aging / admission
@@ -344,10 +344,10 @@ This changes separation strategy, not gap termination or incumbent eligibility.
 ``synchronous_stabilization.progress`` diagnostics report the latest raw error,
 bound improvement and recovery count.
 
-The default separation reference is a **fixed, recourse-certified point** from
-``--lshaped-stabilization-initial-reference qp``, with
-``--lshaped-stabilization-target-distance 1e-3`` and
-``--lshaped-stabilization-initial-reference-weight 1``.
+The default separation reference is a **moving, recourse-certified average**,
+seeded by ``--lshaped-stabilization-initial-reference qp``, with
+``--lshaped-stabilization-target-distance 1e-5`` and
+``--lshaped-stabilization-initial-reference-weight 0``.
 
 Startup first solves each scenario's full wait-and-see LP relaxation. It then
 converts that same model to recourse, fixes the first-stage variables at that
@@ -366,7 +366,9 @@ statuses, cut counts and recourse times even with ``display_progress`` and
 #. Relax master integrality and solve a QP minimizing the sum of squared margin
    shortfalls. A slack ``s`` has a nonnegative shortfall ``u >= distance - s``.
    Finite variable bounds and feasibility inequalities use absolute model units;
-   there is no normalization. Equalities and fixed variables remain hard.
+   margins are not scaled by row or variable magnitudes. Temporary shortfalls
+   are expressed as fractions of the target to keep small margins numerically
+   visible to the QP solver. Equalities and fixed variables remain hard.
    Eta bounds and optimality cuts are excluded from the margin penalties because
    they describe cost, not policy feasibility.
 #. Preserve each achieved margin, capped at the target distance (with a
@@ -378,7 +380,10 @@ statuses, cut counts and recourse times even with ``display_progress`` and
 
 The two master solves use ``root_solver`` and its configured options, including
 iteration-zero option layers. Continuous convex QP support is required; there
-is no automatic fallback. Temporary margin rows, auxiliary variables, integer
+is no automatic fallback. For HiGHS 1.15 and later, the refresh proximity QP
+defaults to its interior-point method: its active-set initializer can discard
+tiny hard margins. An explicitly configured method takes precedence.
+Temporary margin rows, auxiliary variables, integer
 relaxations and objective changes are removed after each proposal. The
 restricted economic LP's objective is **not a global bound**. Reference search
 leaves the wait-and-see bound unchanged. This procedure seeks an interior
@@ -420,10 +425,47 @@ callbacks and non-affine masters skip QP proposals. The previous ``ipopt``,
 ``center`` and ``proximity`` modes and their Ipopt/centering controls have been
 removed; use ``qp`` and ``stabilization_target_distance`` instead.
 
-The retained fraction is configurable: 0.1 mixes 10% of the accepted startup
-snapshot with 90% of the moving reference; zero uses it as an ordinarily
-decaying seed. A complete retained snapshot remains usable even if a later
+The retained fraction is configurable: 0.1 mixes 10% of the retained certified
+snapshot with 90% of the moving reference; zero (the default) uses startup as an
+ordinarily decaying seed. A successful refresh replaces a retained snapshot too.
+A complete retained snapshot remains usable even if a later
 incumbent message lacks explicit-master auxiliaries.
+
+Periodic reference refreshes repair margins while staying close to the current
+effective reference. ``--lshaped-stabilization-refresh-window`` defaults to five
+regular main-round intervals; zero disables refresh. If the starting certified
+absolute gap is ``G0`` and the current gap is ``G1``, progress is weak when
+``G0 - G1 <= stabilization_progress_abs_tol + stabilization_refresh_gap_fraction * G0``.
+``--lshaped-stabilization-refresh-gap-fraction`` defaults to ``0.01``. Both bound
+and incumbent improvements count, including an incumbent found by an advisory
+evaluation before a scheduled refresh starts. Before a finite gap exists, the
+existing absolute/relative bound-progress tolerances apply. The first incumbent
+starts a new gap window. Warm-up, refresh and heuristic/advisory evaluations do
+not advance the window; LP/MIP phase changes restart it. Small raw recourse error
+does not suppress reference refresh, unlike the separate raw-separation guard.
+
+A refresh runs the margin QP on the current master, including installed
+feasibility cuts, with the same ``stabilization_target_distance`` as startup.
+It preserves the achieved margins and then minimizes squared displacement of
+the physical variables, including master auxiliaries, from the current reference.
+Eta variables and optimality cuts are excluded from the margin/proximity
+objectives, while all original rows and installed cuts remain constraints.
+All recourse problems certify the proposed replacement. Additional feasibility
+cuts are installed before retrying; optimality cuts are banked in the scenario
+pools and delivered under the ordinary runtime admission rules.
+``--lshaped-stabilization-refresh-max-rounds`` defaults to three certification
+rounds per attempt. The overall time and iteration limits still apply.
+
+Refresh evaluations use phase/source ``reference_refresh`` and are reported by
+``global_toc`` even with timing/progress output disabled. They never publish an
+incumbent or outer bound, advance LP-switch or bound-stall counters, or seed
+RENS/RINS. The previous certified reference remains until a complete replacement
+is certified. On failure or the round limit, regular separation resumes with
+the previous reference and any generated cuts. A successful refresh resets the
+raw-separation guard so stabilization can try the repaired point. Each attempt
+restarts the gap window; later stalls can trigger another attempt. Identical
+references with unchanged feasibility geometry skip repeating the QPs.
+``reference_refresh`` diagnostics report attempts, acceptance, cuts and status.
 
 The underlying ``--lshaped-stabilization-reference feasible_average`` policy
 is used for the moving portion and fallback. It takes an iteration-decayed
@@ -832,6 +874,7 @@ the source of the point, use the immutable context installed before
   (including raw-master checks and fallbacks), ``rens``, ``rins``,
   ``local_search``, or ``external`` for other policy-source labels. Startup uses
   ``wait_and_see``, ``startup_wait_and_see``, and ``startup_reference``.
+  Later common-reference repairs use ``reference_refresh``.
   The first two identify batches at scenario-specific wait-and-see policies;
   ``startup_reference`` identifies a common policy. Each reference
   search round has a distinct evaluation ID.

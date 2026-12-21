@@ -218,19 +218,21 @@ class TestEvaluationContext(unittest.TestCase):
         self.assertFalse(hasattr(model._mpisppy_data, 'lshaped_evaluation_context'))
 
     def test_reference_rounds_have_distinct_ids_and_shared_elastic_identity(self):
-        owner = initialized_owner()
-        owner.extobject.contexts.clear()
-        for candidate_id, point in ((2, (1.75,)), (4, (2.5,))):
-            owner.evaluate_local(MasterCandidate(candidate_id, point, (0., 0.),
-                phase='warmup', source='startup_reference', incumbent_eligible=False))
-        contexts = [c for _, c in owner.extobject.contexts]
-        self.assertTrue(all(c.source == 'startup_reference' and c.candidate_id in (2, 4) for c in contexts))
-        ids = {c.evaluation_id for c in contexts}
-        self.assertEqual(len(ids), 2)
-        first_id = contexts[0].evaluation_id
-        self.assertEqual({c.phase for c in contexts if c.evaluation_id == first_id},
-                         {'recourse', 'feasibility'})
-        self.assert_clean(owner)
+        for phase, source in (('warmup', 'startup_reference'), ('reference_refresh', 'reference_refresh')):
+            with self.subTest(source=source):
+                owner = initialized_owner()
+                owner.extobject.contexts.clear()
+                for candidate_id, point in ((2, (1.75,)), (4, (2.5,))):
+                    owner.evaluate_local(MasterCandidate(candidate_id, point, (0., 0.),
+                        phase=phase, source=source, incumbent_eligible=False))
+                contexts = [c for _, c in owner.extobject.contexts]
+                self.assertTrue(all(c.source == source and c.candidate_id in (2, 4) for c in contexts))
+                ids = {c.evaluation_id for c in contexts}
+                self.assertEqual(len(ids), 2)
+                first_id = contexts[0].evaluation_id
+                self.assertEqual({c.phase for c in contexts if c.evaluation_id == first_id},
+                                 {'recourse', 'feasibility'})
+                self.assert_clean(owner)
 
 
 @unittest.skipUnless(MPI.COMM_WORLD.size == 3, 'requires three ranks')

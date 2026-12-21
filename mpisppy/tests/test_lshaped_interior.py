@@ -38,8 +38,8 @@ class TestInteriorReference(unittest.TestCase):
         options = {}
         validate_stabilization_options(options)
         self.assertEqual(options['stabilization_initial_reference'], 'qp')
-        self.assertEqual(options['stabilization_target_distance'], 1e-3)
-        self.assertEqual(options['stabilization_initial_reference_weight'], 1.)
+        self.assertEqual(options['stabilization_target_distance'], 1e-5)
+        self.assertEqual(options['stabilization_initial_reference_weight'], 0.)
         for options, embedded in (({'synchronous_stabilization': False}, ()), ({}, ('s',))):
             validate_stabilization_options(options, embedded)
             self.assertEqual(options['stabilization_initial_reference'], 'none')
@@ -167,6 +167,20 @@ class TestInteriorReference(unittest.TestCase):
         self.assertIsNone(point)
         self.assertNotIn('proposed_snapshot', data)
         self.assertFalse(hasattr(data['descriptor'].model, '_lshaped_margin_search'))
+
+    def test_highs_auxiliary_method_default_respects_explicit_solver_options(self):
+        for controls, expected in (({}, 'ipm'), ({'solver': 'choose'}, 'choose')):
+            with self.subTest(controls=controls):
+                solver = pyo.SolverFactory('highs')
+                data = master_data()
+                model = data['descriptor'].model
+                near = pyo.ComponentMap(((model.x[0], .5), (model.x[1], .5),
+                                         (model.aux, 1.), (model.eta, 3.)))
+                with patch.object(solver, 'version', return_value=(1, 15, 1)), \
+                     patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
+                    propose_reference(data, (.5, .5), dict(root_solver='highs',
+                        stabilization_target_distance=.1, root_solver_options=controls), proximity=near)
+                self.assertEqual(solver.options['solver'], expected)
 
     def test_reference_budget_validation_and_skip(self):
         for limit in (-1., float('nan'), float('inf'), True):

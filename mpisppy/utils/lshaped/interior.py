@@ -50,9 +50,11 @@ def _margin_slacks(descriptor):
     return slacks
 
 
-def propose_reference(data, xbar, options, remaining=None):
+def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
     """Solve a continuous margin QP followed by a margin-restricted economic LP.
 
+    With a complete proximity snapshot, the second solve minimizes squared
+    physical-variable displacement instead of the economic objective.
     Use a temporary block on the existing master. Persistent interfaces retain
     the same instance between the two solves; all temporary model changes are
     undone before the ordinary master solver is used again.
@@ -87,9 +89,12 @@ def propose_reference(data, xbar, options, remaining=None):
     tolerance = options.get('feasibility_tolerance', 1e-6)
     block = pyo.Block(concrete=True)
     model.add_component('_lshaped_margin_search', block)
+    # Auxiliary shortfalls are fractions of the absolute target. A unit RHS
+    # avoids QP feasibility routines dropping a 1e-5 margin during phase I.
+    margin_scale = target if target > 0 else 1.
     block.shortfall = pyo.Var(range(len(slacks)), domain=pyo.NonNegativeReals)
     block.penalty_rows = pyo.Constraint(range(len(slacks)),
-        rule=lambda b, i: slacks[i] + b.shortfall[i] >= target)
+        rule=lambda b, i: slacks[i]/margin_scale + b.shortfall[i] >= target/margin_scale)
     block.preserved_margins = pyo.ConstraintList()
 
     def solve(phase):
@@ -108,7 +113,8 @@ def propose_reference(data, xbar, options, remaining=None):
                 if 'xpress' in name:
                     value = -max(1, math.ceil(abs(value)))
                 solver.options[key] = value
-        global_toc(f'L-shaped warm-up: {phase} starting', True)
+        label = 'reference refresh' if proximity is not None else 'warm-up'
+        global_toc(f'L-shaped {label}: {phase} starting', True)
         try:
             result = (solver.solve(load_solutions=False) if persistent else
                       solver.solve(model, load_solutions=False))
@@ -116,7 +122,7 @@ def propose_reference(data, xbar, options, remaining=None):
             raise RuntimeError(f'L-shaped startup reference {phase} failed with root_solver={name!r}; '
                                'continuous convex QP support is required') from error
         diagnostics['termination'] = str(result.solver.termination_condition) if result is not None else None
-        global_toc(f'L-shaped warm-up: {phase} {diagnostics["termination"]}', True)
+        global_toc(f'L-shaped {label}: {phase} {diagnostics["termination"]}', True)
         if result is None or not pyo.check_optimal_termination(result) or not_good_enough_results(result):
             diagnostics['status'] = 'solver_failed'
             return False
@@ -131,12 +137,19 @@ def propose_reference(data, xbar, options, remaining=None):
             variable.domain = pyo.Reals
             variable.setlb(lower)
             variable.setub(upper)
+        if proximity is not None:
+            # Objective-only eta variables may be absent from the auxiliary
+            # solver model. Retain their certified values in that case.
+            for variable, value in proximity.items():
+                if not variable.fixed:
+                    variable.set_value(value, skip_validation=True)
         # Seed policy values without claiming that xbar is jointly feasible.
         for variable, value in zip(descriptor.first_stage_variables.values(), xbar):
             if not variable.fixed:
                 variable.set_value(value, skip_validation=True)
         objective.sense = pyo.minimize
-        objective.set_value(pyo.quicksum(u*u for u in block.shortfall.values()))
+        penalty = pyo.quicksum(u*u for u in block.shortfall.values())
+        objective.set_value(penalty)
         if persistent:
             set_instance_retry(model, solver, 'startup_reference')
         if not solve('margin QP'):
@@ -145,18 +158,38 @@ def propose_reference(data, xbar, options, remaining=None):
         if not all(math.isfinite(value) for value in achieved):
             raise RuntimeError('Nonfinite startup margin')
         diagnostics.update(target_distance=target, margin_sides=len(slacks),
-            margin_shortfall_objective=float(pyo.value(objective)))
+            margin_shortfall_objective=margin_scale**2*float(pyo.value(penalty)))
         # Give the next solve the feasibility-tolerance allowance of the first;
         # never relax original model rows or bounds.
         for slack, value in zip(slacks, achieved):
-            row = block.preserved_margins.add(slack >= max(0., min(target, value)-tolerance))
+            row = block.preserved_margins.add(
+                slack/margin_scale >= max(0., min(target, value)-tolerance)/margin_scale)
             if persistent:
                 solver.add_constraint(row)
-        objective.set_value(expression)
-        objective.sense = sense
+        if proximity is None:
+            objective.set_value(expression)
+            objective.sense = sense
+        else:
+            etas = {id(v) for v in descriptor.eta_variables.values()}
+            objective.set_value(pyo.quicksum((v-proximity[v])**2 for v in cache.variables
+                                           if not v.fixed and id(v) not in etas))
+            objective.sense = pyo.minimize
         if persistent:
             solver.set_objective(objective)
-        if not solve('economic LP'):
+            for row in block.penalty_rows.values():
+                solver.remove_constraint(row)
+            for variable in block.shortfall.values():
+                solver.remove_var(variable)
+        # The achieved margins replace the soft rows. Leaving now-costless
+        # shortfalls in the second QP introduces unnecessary degeneracy.
+        block.del_component(block.penalty_rows)
+        block.del_component(block.shortfall)
+        # HiGHS' active-set QP initialization can discard tiny hard margins.
+        # Prefer its newer IPM for the proximity QP, leaving the soft-margin
+        # solve and all explicit user method choices unchanged.
+        if proximity is not None and name == 'highs' and solver.version()[:2] >= (1, 15):
+            solver.options.setdefault('solver', 'ipm')
+        if not solve('economic LP' if proximity is None else 'proximity QP'):
             return None, diagnostics
         if not cache.feasible(tolerance, check_integrality=False):
             diagnostics['status'] = 'infeasible_master'
