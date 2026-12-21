@@ -242,10 +242,11 @@ class TestImportedIncumbents(unittest.TestCase):
         self.assertIsNone(result.first_stage)
 
     def test_import_survives_fractional_lp_and_iteration_limit(self):
-        result = solve_lshaped(('a', 'b'), fractional_scenario, self.options(max_iter=1),
+        # One warm-up round and one ordinary LP round.
+        result = solve_lshaped(('a', 'b'), fractional_scenario, self.options(max_iter=2),
                               incumbent_source=lambda: IncumbentProposal((3.,), source='PH'))
         self.assertEqual(result.termination, 'iteration_limit')
-        self.assertEqual(result.iterations, 1)
+        self.assertEqual(result.iterations, 2)
         self.assertEqual(result.first_stage, (3.,))
         self.assertAlmostEqual(result.inner_bound, 8.75)
         self.assertLess(result.outer_bound, result.inner_bound)

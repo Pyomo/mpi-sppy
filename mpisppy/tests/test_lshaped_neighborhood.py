@@ -1154,6 +1154,7 @@ class TestNeighborhoodMPI(unittest.TestCase):
                     result = solve_lshaped(('low', 'high'), scenario,
                         dict(root_solver='highs', sp_solver='highs', neighborhood_master=True,
                              neighborhood_strategy='rens_then_rins', lp_max_iter=0,
+                             stabilization_initial_reference='none',
                              abs_gap=1e-7, rel_gap=0., max_iter=30,
                              payload_words=16, control_payload_words=16))
                     self.assertEqual(result.termination, 'optimal')
@@ -1279,6 +1280,7 @@ class TestNeighborhoodMPI(unittest.TestCase):
                  patch.object(LShapedNeighborhoodModel, '_refresh_lp', refreshing):
                 result = solve_lshaped(('low', 'high'), scenario, dict(root_solver='highs',
                     sp_solver='highs', neighborhood_master=True, neighborhood_strategy='rens_rins',
+                    stabilization_initial_reference='none',
                     lp_max_iter=0, abs_gap=1e-7, rel_gap=0., max_iter=30,
                     payload_words=16, control_payload_words=16))
             self.assertEqual(result.termination, 'optimal')

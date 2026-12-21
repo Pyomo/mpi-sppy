@@ -476,7 +476,8 @@ class TestSynchronousLShaped(unittest.TestCase):
             return bool(expired_flag)
         with patch.object(MasterSolverState, "solve", delayed), \
              patch("mpisppy.opt.lshaped_driver.Coordinator.expired", expires_after_solve_starts):
-            result = solve_lshaped(NAMES, scenario, self.options())
+            result = solve_lshaped(NAMES, scenario,
+                self.options(stabilization_initial_reference='none'))
         self.assertEqual(result.termination, "time_limit")
         self.assertEqual(result.iterations, 0)
         self.assertIsNone(result.first_stage)
@@ -559,7 +560,8 @@ class TestSynchronousLShaped(unittest.TestCase):
                                   master_creator=auxiliary_master)
         self.assertEqual(result.termination, "optimal")
         if MPI.COMM_WORLD.Get_rank() < 2:
-            self.assertEqual(observations[0][:2], ("lp", False))
+            self.assertEqual(observations[0][:2], ("warmup", False))
+            self.assertIn(("lp", False), [entry[:2] for entry in observations])
             self.assertTrue(any(phase == 'mip' for phase, _, _ in observations))
             # MIP interpolation can leave the integer auxiliary fractional;
             # its separately evaluated raw point certifies the incumbent.

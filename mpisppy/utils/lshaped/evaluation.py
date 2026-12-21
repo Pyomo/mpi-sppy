@@ -102,6 +102,6 @@ def evaluation_source(source):
     """Normalize wire labels to stable extension-facing point categories."""
     if source == 'master_evaluation':
         return 'master'
-    if source in ('master', 'stabilized_master', 'rens', 'rins', 'local_search'):
+    if source in ('master', 'stabilized_master', 'rens', 'rins', 'local_search', 'startup_reference'):
         return source
     return 'external'

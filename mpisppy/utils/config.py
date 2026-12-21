@@ -121,7 +121,7 @@ LSHAPED_OPTIONS = (
     ("stabilization_reference", "Stabilization reference: best incumbent or average of distinct feasible policies", pyofig.In(["incumbent", "feasible_average"]), LSHAPED_DEFAULTS["stabilization_reference"]),
     ("stabilization_initial_reference", "Startup reference: margin QP and economic LP (default), explicit xbar evaluation, or none", pyofig.In(["qp", "xbar", "none"]), LSHAPED_DEFAULTS["stabilization_initial_reference"]),
     ("stabilization_target_distance", "Absolute target margin from variable bounds and feasibility inequalities (default 1e-3)", _finite_nonnegative_float, LSHAPED_DEFAULTS["stabilization_target_distance"]),
-    ("stabilization_initial_reference_time_limit", "Seconds for the entire startup reference search; none uses only the overall limit, zero skips", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_initial_reference_time_limit"]),
+    ("stabilization_initial_reference_time_limit", "Seconds for main-loop reference warm-up; none uses only the overall limit, zero skips", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_initial_reference_time_limit"]),
     ("stabilization_initial_reference_weight", "Retained startup-reference fraction: one holds it fixed (default), zero uses ordinary averaging", float, LSHAPED_DEFAULTS["stabilization_initial_reference_weight"]),
     ("stabilization_average_half_life", "Feasible-average weight half-life in main iterations (default 2); none keeps cumulative averaging", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_average_half_life"]),
     ("stabilization_adaptive_alpha", "Adapt the trial weight across existing separation rounds (default on)", bool, LSHAPED_DEFAULTS["stabilization_adaptive_alpha"]),

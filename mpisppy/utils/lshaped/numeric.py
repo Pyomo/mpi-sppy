@@ -30,7 +30,7 @@ from mpisppy.utils.lshaped.protocol import NumericChunkReceiver as NumericChunkR
 from mpisppy.utils.lshaped.protocol import NumericChunkSender as NumericChunkSender
 from mpisppy.utils.lshaped.stabilization import AverageReference
 
-_PHASES = ('lp', 'mip', 'incumbent', 'cut_refresh')
+_PHASES = ('lp', 'mip', 'incumbent', 'cut_refresh', 'warmup')
 _SOLVES = ('optimal', 'limit')
 _STATUSES = tuple(s.value for s in EvaluationStatus if s != EvaluationStatus.NEEDS_FEASIBILITY)
 EVALUATION_HEADER_WORDS = 2

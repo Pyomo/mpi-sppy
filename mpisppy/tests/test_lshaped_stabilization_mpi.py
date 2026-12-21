@@ -146,7 +146,7 @@ class TestStabilizationMPI(unittest.TestCase):
 
     def test_iteration_limit_retains_trial_point_and_its_true_cost(self):
         options = self.options()
-        options['max_iter'] = 1
+        options['max_iter'] = 2  # Reference warm-up, then the first ordinary trial.
         result = self.solve(('a','b'), scenario, options, master_creator=explicit)
         self.assertEqual(result.termination, 'iteration_limit')
         x, = result.first_stage
@@ -170,7 +170,7 @@ class TestStabilizationMPI(unittest.TestCase):
                                   scenario_creator_kwargs=dict(constant_recourse=True))
         self.check_snapshots(result, 0.)
         self.assertEqual(result.incumbent_source, 'master_evaluation')
-        self.assertEqual(result.iterations, 1)
+        self.assertEqual(result.iterations, 2)  # Includes one reference warm-up round.
         if MPI.COMM_WORLD.Get_rank() != 2:
             self.assertIn(0., bounds)
         else:
@@ -185,7 +185,7 @@ class TestStabilizationMPI(unittest.TestCase):
         result = self.solve(('a',), single, self.options())
         self.check_snapshots(result, 0.)
         self.assertEqual(result.incumbent_source, 'master_evaluation')
-        self.assertEqual(result.iterations, 1)
+        self.assertEqual(result.iterations, 2)  # Includes one reference warm-up round.
 
     def test_one_point_control(self):
         result = self.solve(('a', 'b'), scenario,
@@ -374,7 +374,7 @@ class TestStabilizationMPI(unittest.TestCase):
             self.check_snapshots(result, 1.25)
             self.assertTrue(overlapped)
             self.assertEqual(result.incumbent_source, 'master_evaluation')
-            self.assertEqual(result.iterations, 1)
+            self.assertEqual(result.iterations, 2)  # Includes one reference warm-up round.
             self.assertEqual(result.first_stage, (1.,))
             if MPI.COMM_WORLD.Get_rank() == 2:
                 self.assertEqual(result.local_diagnostics['master_point_evaluations'], 1)
@@ -495,7 +495,7 @@ class TestAdaptiveStabilizationMPI(TestStabilizationMPI):
         result = self.solve(('a', 'b'), scenario,
             self.options(payload_words=16, control_payload_words=16), master_creator=explicit)
         self.check_snapshots(result, 1.25)
-        self.assertEqual(result.iterations, 1)
+        self.assertEqual(result.iterations, 2)  # Includes one reference warm-up round.
         if MPI.COMM_WORLD.Get_rank() == 2:
             stats = result.local_diagnostics['synchronous_stabilization']
             self.assertEqual(sum(r['trials'] for r in stats['adaptive_alpha']), 1)

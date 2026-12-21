@@ -9,12 +9,10 @@ import pyomo.environ as pyo
 
 from mpisppy import MPI
 from mpisppy.extensions.extension import Extension
-from mpisppy.opt.lshaped_models import LShapedEvaluatorModel, LShapedMasterModel
-from mpisppy.opt.lshaped_driver import MasterValidationCache
+from mpisppy.opt.lshaped_models import LShapedEvaluatorModel
 from mpisppy.tests.test_lshaped_extensions_mpi import LazyRows, lazy_scenario
 from mpisppy.tests.test_lshaped_interior import incomplete_scenario
 from mpisppy.utils.lshaped.evaluation import EvaluationContextState
-from mpisppy.utils.lshaped.interior import initialize_reference
 from mpisppy.utils.lshaped.master import MasterBuildContext
 from mpisppy.utils.lshaped.prepare import scenario_metadata, split_recourse
 from mpisppy.utils.lshaped.protocol import MasterCandidate
@@ -221,25 +219,12 @@ class TestEvaluationContext(unittest.TestCase):
 
     def test_reference_rounds_have_distinct_ids_and_shared_elastic_identity(self):
         owner = initialized_owner()
-        def builder(context):
-            master = LShapedMasterModel(context.scenario_names, context, 'reference-test',
-                scenario_creator=incomplete_scenario, options={'root_solver': 'highs'},
-                mpicomm=MPI.COMM_SELF)
-            descriptor = master.prepare()
-            return dict(descriptor=descriptor, cache=MasterValidationCache(descriptor))
         owner.extobject.contexts.clear()
-        proposals = iter(((1.75,), (2.5,)))
-        def propose(data, *args):
-            data['proposed_snapshot'] = pyo.ComponentMap()
-            return next(proposals), dict(status='master_feasible')
-        with patch('mpisppy.utils.lshaped.interior.propose_reference', side_effect=propose):
-            _, info = initialize_reference(MPI.COMM_SELF, owner.oracle, owner.local_subproblems,
-                owner.cut_pools, owner.context, (1.75,),
-                dict(stabilization_initial_reference='qp'), builder, lambda name: None,
-                lambda: None)
-        self.assertEqual(info['status'], 'accepted')
+        for candidate_id, point in ((2, (1.75,)), (4, (2.5,))):
+            owner.evaluate_local(MasterCandidate(candidate_id, point, (0., 0.),
+                phase='warmup', source='startup_reference', incumbent_eligible=False))
         contexts = [c for _, c in owner.extobject.contexts]
-        self.assertTrue(all(c.source == 'startup_reference' and c.candidate_id == 0 for c in contexts))
+        self.assertTrue(all(c.source == 'startup_reference' and c.candidate_id in (2, 4) for c in contexts))
         ids = {c.evaluation_id for c in contexts}
         self.assertEqual(len(ids), 2)
         first_id = contexts[0].evaluation_id

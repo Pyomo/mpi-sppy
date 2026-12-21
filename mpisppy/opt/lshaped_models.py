@@ -360,9 +360,6 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
             solver_options.update(self._effective_solver_options(self._lshaped_iteration))
             solver_options.update(
                 getattr(model, '_lshaped_feasibility_solver_options', None) or {})
-            # A startup reference search shares one budget across recourse and
-            # elastic solves. Its temporary native controls override all layers.
-            solver_options.update(getattr(self, '_lshaped_budget_options', {}))
             with self._evaluation_context.solve(model, phase):
                 outcome = self.solve_one(solver_options,
                                getattr(model, '_lshaped_scenario_name', model.name), model,
@@ -506,6 +503,21 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
 
     def select_cuts(self, candidate):
         """Reserve owner-selected cuts independently of evaluation certificates."""
+        if candidate.phase == 'warmup':
+            from mpisppy.utils.lshaped.aggregation import AggregationSelection
+            rows, optimality = [], {name: (pool.baseline_source_id,)
+                                    for name, pool in self.cut_pools.items()}
+            for name, key in self._fresh_cut_ids:
+                pool = self.cut_pools[name]
+                cut = pool.record(key)
+                if self.aggregation is not None and cut.eta_coefficients:
+                    optimality[name] = (key,)
+                else:
+                    selected = pool.select_bootstrap(key)
+                    pool.mark_pending(c.cut_id for c in selected)
+                    rows.extend(selected)
+            return (AggregationSelection(tuple(rows), optimality)
+                    if self.aggregation is not None else tuple(rows))
         from mpisppy.utils.lshaped.admission import select_local, select_refresh_local
         return (select_refresh_local(self, candidate) if candidate.phase == 'cut_refresh'
                 else select_local(self, candidate))
@@ -514,6 +526,9 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         """Collective stage after local selection has successfully completed."""
         if self.aggregation is None or not candidate.generate_cuts or not candidate.deliver_cuts:
             return tuple(selection)
+        if candidate.phase == 'warmup':
+            return self.aggregation.combine(candidate, selection, self.mpicomm,
+                force=True, limit=1)
         from mpisppy.utils.lshaped.admission import GroupAdmission, select_grouped
         if isinstance(selection, GroupAdmission):
             return select_grouped(self, candidate, selection)

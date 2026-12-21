@@ -305,11 +305,7 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     # ranks prepare recourse and generate their startup cuts.
     global_toc('L-shaped initialization: finalizing masters and preparing recourse with initial cuts',
                comm.Get_rank() == 0)
-    reference_requested = options.get('stabilization_initial_reference') in ('qp', 'xbar')
-    reference_started = time.monotonic() if reference_requested else None
-    def remaining_startup():
-        return (None if options.get('time_limit') is None else
-                options['time_limit']-(time.monotonic()-started))
+    options['_reference_warmup'] = options.get('stabilization_initial_reference') in ('qp', 'xbar')
     if master_builder is not None and comm.Get_rank() == comm.Get_size()-1:
         master_builder(context)
     global_toc('L-shaped initialization: starting recourse at scenario wait-and-see points',
@@ -375,19 +371,4 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     if aggregation is not None:
         aggregation.mark_delivered()
     global_toc('L-shaped initialization: initial cuts ready', comm.Get_rank() == comm.Get_size()-1)
-    if reference_requested:
-        from mpisppy.utils.lshaped.interior import initialize_reference
-        global_toc('L-shaped startup reference: starting search and recourse certification', comm.Get_rank() == 0)
-        reference_cuts, diagnostics = initialize_reference(
-            comm, oracle, local_models, pools, context, xbar, options,
-            master_builder, extension_hook, remaining_startup,
-            initial_cuts=initial_cuts, started=reference_started)
-        options['_interior_reference'] = diagnostics
-        global_toc(f"L-shaped startup reference: {diagnostics['status']}; "
-                   f"{diagnostics['rounds']} rounds, {diagnostics['feasibility_cuts']} feasibility cuts, "
-                   f"{diagnostics['optimality_cuts']} optimality cuts; elapsed {diagnostics['elapsed_seconds']:.3f}s",
-                   comm.Get_rank() == 0)
-        initial_cuts = tuple({cut.cut_id: cut for cut in (*initial_cuts, *reference_cuts)}.values())
-        if comm.allreduce(expired(), op=MPI.LOR):
-            options['startup_termination'] = 'time_limit'
     return (oracle, handles, local_models, pools), initial_cuts

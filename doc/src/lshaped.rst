@@ -329,7 +329,11 @@ Persistent scenario solvers are reused. These distinct local policies are not
 a certified common reference or incumbent. Their probability-weighted mean,
 xbar, is retained as a starting guess; it is not evaluated by default.
 
-After bootstrap cuts reach the master, reference search repeats:
+After the wheel starts, reference search runs as the main loop's ``warmup``
+phase. Each evaluated proposal counts as one main iteration and uses the normal
+evaluation and cut-delivery channels. Warm-up reports its rounds, scenario
+statuses, cut counts and recourse times even with ``display_progress`` and
+``display_timing`` disabled. Each round repeats:
 
 #. Relax master integrality and solve a QP minimizing the sum of squared margin
    shortfalls. A slack ``s`` has a nonnegative shortfall ``u >= distance - s``.
@@ -354,18 +358,26 @@ reference; it does not guarantee a relative-interior point of projected recourse
 
 Only a point with feasible recourse in every scenario becomes a reference.
 The policy, master auxiliaries and evaluated recourse costs are retained
-together. A fractional reference is not an integer incumbent. All banked cuts
-are delivered to the ordinary and neighborhood masters, including completed
-cuts from an interrupted search. Grouped optimality cuts retain full scenario
+together. Warm-up does not publish incumbents. Generated cuts are banked in the
+scenario pools and delivered to the main master, including the final round's
+cuts and completed cuts from an interrupted batch. Neighborhood masters use
+the ordinary runtime cut-delivery path. Grouped optimality cuts retain full scenario
 coverage, using baseline rows for scenarios without a new optimality cut.
 
-``--lshaped-stabilization-initial-reference-time-limit`` budgets the search,
-including master finalization and local bootstrap work after grouping, the
-QP/LP solves, and recourse certification. It defaults to ``none`` (only the
-overall solve limit applies); zero skips search. Supported interfaces receive
-remaining-time controls, but cleanup and extension work may overrun the budget.
+Heuristic search waits for a first certified reference. ``global_toc`` reports
+when warm-up switches to regular L-shaped rounds. Warm-up counts toward
+``max_iter`` and the overall time limit, but not the LP-to-MIP switching history
+or ``lp_max_iter``. The existing LP wall-clock budget still includes warm-up.
+
+``--lshaped-stabilization-initial-reference-time-limit`` budgets the warm-up
+phase after wheel setup, including QP/LP solves and recourse certification.
+It defaults to ``none`` (only the overall solve limit applies); zero skips the
+search. Master solves receive remaining-time controls. A dispatched recourse
+batch uses the ordinary subproblem controls and may finish after this budget;
+no further warm-up proposal starts once it expires.
 Failure to find a reference is not a declaration of stochastic infeasibility;
-the ordinary algorithm proceeds without an uncertified startup anchor. The
+the ordinary algorithm proceeds without an uncertified startup anchor, and
+heuristics keep waiting until an eligible evaluated point is certified. The
 ``complete_recourse`` assertion still raises on infeasible recourse.
 
 Select ``none`` to skip reference search, or ``xbar`` to explicitly evaluate the
@@ -402,7 +414,7 @@ seed/update the moving reference; no extra callback/completion solve is made
 solely for averaging.
 
 Diagnostics in ``interior_reference`` report acceptance, target distance,
-QP/LP solve time, total search time, rounds, recourse evaluations, generated
+QP/LP solve time, total search time, rounds, recourse evaluations, delivered
 feasibility and optimality cuts, displacement from xbar, and recourse cost.
 Startup logs identify each master solve and report the final search status.
 
@@ -779,9 +791,9 @@ the source of the point, use the immutable context installed before
   use each scenario's own point. Re-evaluating the same candidate creates a new
   ID. Do not interpret its tuple structure or
   equate it with the candidate number printed in evaluation logs.
-* ``candidate_id`` correlates runtime work with the candidate number in the
-  logs. Startup recourse and reference searches use ``0``; wait-and-see has no
-  shared candidate and uses ``None``.
+* ``candidate_id`` correlates runtime work, including reference warm-up, with
+  the candidate number in the logs. Startup recourse uses ``0``; wait-and-see
+  has no shared candidate and uses ``None``.
 * ``source`` identifies the evaluated point: ``stabilized_master``, ``master``
   (including raw-master checks and fallbacks), ``rens``, ``rins``,
   ``local_search``, or ``external`` for other policy-source labels. Startup uses
