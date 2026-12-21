@@ -122,12 +122,12 @@ class TestEvaluationContext(unittest.TestCase):
         owner = initialized_owner()
         observations = owner.extobject.contexts
         ws = [context for _, context in observations if context.source == 'wait_and_see']
-        xbar = [context for _, context in observations if context.source == 'startup_xbar']
+        xbar = [context for _, context in observations if context.source == 'startup_wait_and_see']
         self.assertEqual(len(ws), 2)
         self.assertEqual(len({c.evaluation_id for c in ws}), 1)
         self.assertTrue(all(c.candidate_id is None and c.phase == 'wait_and_see' for c in ws))
         self.assertEqual(len({c.evaluation_id for c in xbar}), 1)
-        self.assertEqual({c.phase for c in xbar}, {'recourse', 'feasibility'})
+        self.assertEqual({c.phase for c in xbar}, {'recourse'})
         self.assertNotEqual(ws[0].evaluation_id, xbar[0].evaluation_id)
         self.assert_clean(owner)
         observations.clear()
@@ -235,7 +235,7 @@ class TestEvaluationContext(unittest.TestCase):
         with patch('mpisppy.utils.lshaped.interior.propose_reference', side_effect=propose):
             _, info = initialize_reference(MPI.COMM_SELF, owner.oracle, owner.local_subproblems,
                 owner.cut_pools, owner.context, (1.75,),
-                dict(stabilization_initial_reference='proximity'), builder, lambda name: None,
+                dict(stabilization_initial_reference='qp'), builder, lambda name: None,
                 lambda: None)
         self.assertEqual(info['status'], 'accepted')
         contexts = [c for _, c in owner.extobject.contexts]
@@ -259,7 +259,7 @@ class TestDistributedEvaluationContext(unittest.TestCase):
             for source in ('stabilized_master', 'master'):
                 owner.evaluate_local(MasterCandidate(7, (0.,), (0.,)*len(names), source=source))
             gathered = MPI.COMM_WORLD.allgather(startup + owner.extobject.contexts)
-            expected_sources = {'wait_and_see', 'startup_xbar', 'stabilized_master', 'master'}
+            expected_sources = {'wait_and_see', 'startup_wait_and_see', 'stabilized_master', 'master'}
             by_source = {}
             for records in gathered:
                 for _, context in records:

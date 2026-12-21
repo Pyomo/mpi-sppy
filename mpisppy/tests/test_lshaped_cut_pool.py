@@ -23,6 +23,7 @@ from mpisppy import MPI
 from mpisppy.cylinders.spwindow import Field
 from mpisppy.opt.lshaped_driver import Coordinator, hub_driver
 from mpisppy.opt.lshaped_models import LShapedEvaluatorModel
+from mpisppy.utils.lshaped.evaluation import EvaluationContextState
 from mpisppy.utils.lshaped.admission import select_local, select_refresh_local
 from mpisppy.utils.lshaped.cut_pool import (
     PoolCoordinates,
@@ -251,6 +252,7 @@ class TestScenarioCutPool(unittest.TestCase):
         model = pyo.ConcreteModel()
         model.y = pyo.Var(initialize=10.)
         owner = SimpleNamespace(context=ctx, local_scenario_names=('a',), decomposed_scenarios=('a',),
+            _evaluation_context=EvaluationContextState(0),
             options={'max_iter': 1, 'abs_gap': 0., 'rel_gap': 0.}, is_minimizing=True,
             cut_pools=make_cut_pools(ctx, ('a',)), aggregation=None, _structure_dirty=set())
         def evaluate_scenario(index, candidate_id, values, **kwargs):

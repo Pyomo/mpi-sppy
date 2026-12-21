@@ -22,6 +22,7 @@ from mpisppy.utils.lshaped.admission import (
 from mpisppy.utils.lshaped.aggregation import FixedAggregation
 from mpisppy.utils.lshaped.cut_pool import make_cut_pools
 from mpisppy.utils.lshaped.data import CutRecord, EvaluationStatus, ScenarioEvaluation
+from mpisppy.utils.lshaped.evaluation import EvaluationContextState
 from mpisppy.utils.lshaped.numeric import NumericCodec
 from mpisppy.utils.lshaped.protocol import LShapedProtocolError, MasterCandidate
 
@@ -31,7 +32,7 @@ def owner(grouped=False, limit=2):
                   groups=None if grouped else ())
     pools = make_cut_pools(ctx, ctx.scenario_names)
     result = SimpleNamespace(context=ctx, cut_pools=pools,
-        extensions=None, _structure_dirty=set(),
+        extensions=None, _structure_dirty=set(), _evaluation_context=EvaluationContextState(0),
         options={'max_cuts_per_scenario': limit}, mpicomm=MPI.COMM_SELF,
         _fresh_cut_ids=[], _evaluation_ids=[], local_scenario_names=ctx.scenario_names)
     result.aggregation = FixedAggregation(ctx, pools) if grouped else None

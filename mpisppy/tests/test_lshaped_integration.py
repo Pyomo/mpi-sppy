@@ -214,8 +214,8 @@ class TestLShapedConfiguration(unittest.TestCase):
                         lp_stall_window=0, lp_recourse_rel_tol='auto',
                         stabilization_adaptive_alpha=True, neighborhood_strategy='rens_then_rins',
                         stabilization_reference='feasible_average', stabilization_average_half_life=2.,
-                        stabilization_initial_reference='proximity', stabilization_initial_reference_weight=1.,
-                        stabilization_ipopt_mu_target=1e-6,
+                        stabilization_initial_reference='qp', stabilization_initial_reference_weight=1.,
+                        stabilization_target_distance=1e-3,
                         rel_gap=1e-4, abs_gap=1e-6, cut_anchor_rel_tol=1e-8,
                         cut_cleanup_abs_tol=1e-12, cut_cleanup_max_loss=1e-9)
         expected.update(cut_pool_age_limit=30, cut_pool_hash_digits=8, incumbent_mip_start=False)

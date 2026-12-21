@@ -106,7 +106,9 @@ class FeasiblePointAverage:
 
 def validate_stabilization_options(options, embedded=()):
     removed = {'stabilization_retention', 'stabilization_stall_limit',
-               'stabilization_stall_abs_tol'} & options.keys()
+               'stabilization_stall_abs_tol', 'stabilization_ipopt_mu_target',
+               'stabilization_ipopt_start', 'stabilization_ipopt_options',
+               'stabilization_center_strength'} & options.keys()
     if removed:
         raise ValueError('Removed inactive L-shaped options: ' + ', '.join(sorted(removed)))
     compatible = not embedded
@@ -116,32 +118,24 @@ def validate_stabilization_options(options, embedded=()):
     if enabled and not compatible:
         raise ValueError('Synchronous stabilization requires a master without embedded scenarios')
     initial = options.setdefault('stabilization_initial_reference', DEFAULTS['stabilization_initial_reference'])
-    if initial not in ('xbar', 'ipopt', 'center', 'proximity'):
-        raise ValueError('stabilization_initial_reference must be xbar, ipopt, center, or proximity')
+    if initial not in ('qp', 'xbar', 'none'):
+        raise ValueError('stabilization_initial_reference must be qp, xbar, or none; Ipopt modes were replaced by qp')
     if not enabled:
         # Disabled stabilization (also the default for embedded scenarios)
-        # must not invoke Ipopt just because the enabled-policy default does.
-        options['stabilization_initial_reference'] = 'xbar'
+        # must not run the reference search just because the enabled default does.
+        options['stabilization_initial_reference'] = 'none'
     limit = options.setdefault('stabilization_initial_reference_time_limit',
                                DEFAULTS['stabilization_initial_reference_time_limit'])
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, (int, float))
                               or not math.isfinite(limit) or limit < 0):
         raise ValueError('stabilization_initial_reference_time_limit must be finite and nonnegative, or None')
-    mu_target = options.setdefault('stabilization_ipopt_mu_target', DEFAULTS['stabilization_ipopt_mu_target'])
-    if options.setdefault('stabilization_ipopt_start', DEFAULTS['stabilization_ipopt_start']) not in ('midpoint', 'xbar'):
-        raise ValueError('stabilization_ipopt_start must be midpoint or xbar')
-    if (isinstance(mu_target, bool) or not isinstance(mu_target, (int, float))
-            or not math.isfinite(mu_target) or mu_target < 0):
-        raise ValueError('stabilization_ipopt_mu_target must be finite and nonnegative')
-    strength = options.setdefault('stabilization_center_strength', DEFAULTS['stabilization_center_strength'])
-    if (isinstance(strength, bool) or not isinstance(strength, (int, float))
-            or not math.isfinite(strength) or strength <= 0):
-        raise ValueError('stabilization_center_strength must be finite and positive')
+    distance = options.setdefault('stabilization_target_distance', DEFAULTS['stabilization_target_distance'])
+    if (isinstance(distance, bool) or not isinstance(distance, (int, float))
+            or not math.isfinite(distance) or distance < 0):
+        raise ValueError('stabilization_target_distance must be finite and nonnegative')
     weight = options.setdefault('stabilization_initial_reference_weight', DEFAULTS['stabilization_initial_reference_weight'])
     if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or not 0 <= weight <= 1:
         raise ValueError('stabilization_initial_reference_weight must be between zero and one')
-    if options.get('stabilization_ipopt_options', {}).get('bound_relax_factor', 0.) != 0.:
-        raise ValueError('The Ipopt reference requires bound_relax_factor=0')
     reference = options.setdefault('stabilization_reference', DEFAULTS['stabilization_reference'])
     if reference not in ('incumbent', 'feasible_average'):
         raise ValueError('stabilization_reference must be incumbent or feasible_average')
@@ -379,7 +373,7 @@ class SynchronousStabilizer:
                           reference_initialization='startup_xbar', anchor_updates=1)
         if snapshot is not None:
             self.stats['reference_initialization'] = 'startup_' + self.owner.options.get(
-                'stabilization_initial_reference', 'ipopt')
+                'stabilization_initial_reference', 'qp')
         weight = self.owner.options.get('stabilization_initial_reference_weight',
                                         DEFAULTS['stabilization_initial_reference_weight'])
         if snapshot is None and self.owner.options.get('stabilization_initial_reference', 'xbar') != 'xbar':

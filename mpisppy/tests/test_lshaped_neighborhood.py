@@ -1346,14 +1346,18 @@ class TestNeighborhoodMPI(unittest.TestCase):
         # solve returns; neither its candidate nor an ACK can strand shutdown.
         from mpisppy.opt.lshaped_driver import Coordinator
         original = Coordinator.certify
+        evaluated = []
         def certify(coordinator, candidate, results):
             original(coordinator, candidate, results)
             if candidate.source in NEIGHBORHOOD_SOURCES:
+                evaluated.append(candidate.source)
                 coordinator.termination = 'time_limit'
         with patch.object(Coordinator, 'certify', certify):
             result = self.run_case(payload_words=4, control_payload_words=4)
         self.assertIn(result.termination, ('time_limit', 'optimal'))
-        self.assertTrue(any(a['source'] in NEIGHBORHOOD_SOURCES for a in result.incumbent_evaluations))
+        # Shutdown can precede the heuristic master's receipt of its reply,
+        # so certify the evaluation here rather than from its reply log.
+        self.assertTrue(MPI.COMM_WORLD.allreduce(bool(evaluated), op=MPI.LOR))
         self.assertIsNotNone(result.inner_bound)
 
     def test_imported_incumbent_starts_search_before_first_master_point(self):

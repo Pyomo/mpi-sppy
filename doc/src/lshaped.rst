@@ -24,21 +24,11 @@ optimal LP solutions and duals; the master solver must support the model's
 LP or MIP. Xpress, Gurobi, CPLEX and HiGHS interfaces are exercised in tests,
 but solver availability, licensing and performance remain environment-dependent.
 
-The default reference initialization also needs the **Ipopt executable** on
-``PATH``. Installing it is strongly recommended: the proximity/barrier
-reference is designed to reduce boundary dual degeneracy. For example:
-
-.. code-block:: bash
-
-    conda install -c conda-forge ipopt
-    ipopt -v
-
-A missing executable raises an actionable error rather than silently changing
-the algorithm. To deliberately run without Ipopt, select the moving-reference
-policy with both ``--lshaped-stabilization-initial-reference xbar`` and
-``--lshaped-stabilization-initial-reference-weight 0``. Python options are
-``stabilization_initial_reference='xbar'`` and
-``stabilization_initial_reference_weight=0``. Convergence can differ substantially.
+The default startup reference search requires the selected master solver
+(``root_solver``) to support continuous convex QPs. It uses that solver for a
+margin QP and a continuous economic LP; no Ipopt executable or fallback solver
+is used. Unsupported interfaces report an error. Set
+``--lshaped-stabilization-initial-reference none`` to skip reference search.
 
 Run this example from ``examples/farmer`` (or use your own importable model
 module). For three scenarios, four ranks give
@@ -164,7 +154,7 @@ for evaluating candidates.
 
 Once grouping and bounds are available, the main and neighborhood ranks finalize
 their masters concurrently while evaluators generate startup cuts. Neighborhood
-finalization does not wait for the main master's Ipopt reference initialization.
+finalization does not wait for the main master's QP reference initialization.
 
 For embedded scenarios, include their constraints and probability-weighted
 recourse costs and constants in the supplied objective. Set
@@ -199,7 +189,7 @@ The distributed L-shaped API and generic driver share these defaults:
    * - Stabilization
      - Enabled for affine masters without embedded scenarios, including grouped cuts; initial alpha .2, adaptive
    * - Reference initialization
-     - Fixed certified Ipopt proximity point near xbar; mu_target 1e-6, initialized at xbar
+     - Fixed certified reference from a margin QP and economic LP; absolute target distance 1e-3
    * - Neighborhood master
      - Off; when enabled, RENS then RINS, relative gap ceiling .05 with automatic absolute-gap tightening
    * - Cut aging / admission
@@ -326,75 +316,69 @@ The boolean algorithm controls also accept ``--no-lshaped-...`` (or ``--disable-
 for example ``--no-lshaped-stabilization-adaptive-alpha`` for fixed alpha,
 ``--no-lshaped-evaluate-master-point`` to disable the second evaluation.
 
-The default separation reference is a **fixed proximity point near startup
-xbar**: ``--lshaped-stabilization-initial-reference proximity``,
-``--lshaped-stabilization-ipopt-mu-target 1e-6``, and
-``--lshaped-stabilization-initial-reference-weight 1``. Before adding cuts or
-creating the persistent master solver, Ipopt minimizes scaled squared distance
-to xbar on the cut-free first-stage master. Its positive ``mu_target`` supplies
-barrier pressure on bounds and inequality slacks; no explicit logarithms or
-additional constraint rows are needed. This is an approximate interior
-reference, not a core-point certificate.
+The default separation reference is a **fixed, recourse-certified point** from
+``--lshaped-stabilization-initial-reference qp``, with
+``--lshaped-stabilization-target-distance 1e-3`` and
+``--lshaped-stabilization-initial-reference-weight 1``.
 
-The first Ipopt proposal runs on the main master while evaluators prepare
-recourse models and evaluate the original xbar. Once both finish, evaluators
-check recourse at the proposed reference. Both evaluations are retained; later
-Ipopt proposals wait for any feasibility cuts from reference evaluation. The
-reference-search time budget includes the overlapping startup work.
+Startup first solves each scenario's full wait-and-see LP relaxation. It then
+converts that same model to recourse, fixes the first-stage variables at that
+scenario's own wait-and-see solution, and resolves for fixing-row duals. Both
+the original wait-and-see bound cuts and these supporting cuts are retained.
+Persistent scenario solvers are reused. These distinct local policies are not
+a certified common reference or incumbent. Their probability-weighted mean,
+xbar, is retained as a starting guess; it is not evaluated by default.
 
-Policy variables start from xbar projected onto their bounds, with Ipopt's
-native bound push left intact; fixed variables remain fixed. Auxiliary variables
-with two finite bounds start at their midpoints. Two-sided policy coordinates use bound width as their distance scale;
-one-sided coordinates use max(1, xbar-to-bound distance); unbounded coordinates
-use max(1, abs(xbar)). Fixed and zero-width coordinates do not contribute.
-Auxiliary variables keep their constraints but are not distance targets.
-``bound_relax_factor=0`` and ``honor_original_bounds=yes`` preserve original
-bounds. Ipopt reads the continuous relaxation without changing Pyomo integer
-domains. The original objective and values are restored after the proposal.
+After bootstrap cuts reach the master, reference search repeats:
 
-The reference is accepted only after a usable relaxed-master solution and feasible
-recourse on **every** scenario. Policies, auxiliary values and certified
-recourse costs are retained together, along with wait-and-see/xbar bootstrap
-cuts. This fractional point is never itself an integer incumbent or a lower
-bound.
+#. Relax master integrality and solve a QP minimizing the sum of squared margin
+   shortfalls. A slack ``s`` has a nonnegative shortfall ``u >= distance - s``.
+   Finite variable bounds and feasibility inequalities use absolute model units;
+   there is no normalization. Equalities and fixed variables remain hard.
+   Eta bounds and optimality cuts are excluded from the margin penalties because
+   they describe cost, not policy feasibility.
+#. Preserve each achieved margin, capped at the target distance (with a
+   feasibility-tolerance allowance), and minimize the ordinary economic master
+   objective as an LP. The original constraints and bounds remain in force.
+#. Evaluate the common point in all recourse problems. Bank optimality and
+   feasibility cuts, including the final evaluation's cuts. If infeasible, add
+   the cuts to the reference master and rebuild the margins before repeating.
 
-The default requires an available Ipopt executable; installation is strongly
-recommended as described above. To use a moving-reference policy without
-Ipopt, set
-``--lshaped-stabilization-initial-reference xbar`` and
-``--lshaped-stabilization-initial-reference-weight 0``. Disabled stabilization
-(including its default when scenarios are embedded in the master) skips this
-initialization. Explicit masters with custom candidate-validation callbacks,
-or non-affine masters, skip the proposal and use certified references.
-For incomplete recourse, each infeasible scenario supplies
-a feasibility cut to the initialization problem, which Ipopt then re-solves.
-Rows have their ordinary bounds; no artificial positive slack is required.
-The same proximity target and barrier controls are used throughout this search.
+The two master solves use ``root_solver`` and its configured options, including
+iteration-zero option layers. Continuous convex QP support is required; there
+is no automatic fallback. Temporary margin rows, auxiliary variables, integer
+relaxations and objective changes are removed after each proposal. The
+restricted economic LP's objective is **not a global bound**. Reference search
+leaves the wait-and-see bound unchanged. This procedure seeks an interior
+reference; it does not guarantee a relative-interior point of projected recourse.
 
-``--lshaped-stabilization-initial-reference-time-limit`` budgets the entire
-reference search, including master construction, Ipopt solves and recourse
-checks. It defaults to ``none``, with no separate cap; zero skips the search.
-The overall solve time limit always applies. Time is checked
-between solves and remaining time is passed to Ipopt and supported recourse
-solvers (Xpress, Gurobi, CPLEX and HiGHS). Solver cleanup, extensions, and
-interfaces without time controls can overrun the budget; this is not a hard
-process-kill deadline.
+Only a point with feasible recourse in every scenario becomes a reference.
+The policy, master auxiliaries and evaluated recourse costs are retained
+together. A fractional reference is not an integer incumbent. All banked cuts
+are delivered to the ordinary and neighborhood masters, including completed
+cuts from an interrupted search. Grouped optimality cuts retain full scenario
+coverage, using baseline rows for scenarios without a new optimality cut.
 
-All completed feasibility cuts are retained in the scenario pools and sent to
-the ordinary and heuristic masters, even on timeout. Only a point certified
-by every scenario within the budget becomes the fixed reference. A failed
-solve, interrupted evaluation, or exhausted budget falls back to the
-moving-reference path, using certified xbar when possible; it does **not**
-freeze an uncertified proposal or silently freeze xbar instead. Failure to
-find a reference is not a declaration that the stochastic program is infeasible.
-The ``complete_recourse`` assertion still raises on an infeasible subproblem.
+``--lshaped-stabilization-initial-reference-time-limit`` budgets the search,
+including master finalization and local bootstrap work after grouping, the
+QP/LP solves, and recourse certification. It defaults to ``none`` (only the
+overall solve limit applies); zero skips search. Supported interfaces receive
+remaining-time controls, but cleanup and extension work may overrun the budget.
+Failure to find a reference is not a declaration of stochastic infeasibility;
+the ordinary algorithm proceeds without an uncertified startup anchor. The
+``complete_recourse`` assertion still raises on infeasible recourse.
+
+Select ``none`` to skip reference search, or ``xbar`` to explicitly evaluate the
+averaged wait-and-see policy without a QP. An infeasible xbar is not retained.
+Disabled stabilization also skips reference search. Custom candidate-validation
+callbacks and non-affine masters skip QP proposals. The previous ``ipopt``,
+``center`` and ``proximity`` modes and their Ipopt/centering controls have been
+removed; use ``qp`` and ``stabilization_target_distance`` instead.
 
 The retained fraction is configurable: 0.1 mixes 10% of the accepted startup
-snapshot with 90% of the current moving reference; zero uses it only as an
-ordinarily decaying seed. To hold the original certified xbar fixed without
-Ipopt, select ``xbar`` and retain weight one explicitly. A complete retained
-snapshot remains usable even if a later incumbent message lacks explicit-
-master auxiliaries.
+snapshot with 90% of the moving reference; zero uses it as an ordinarily
+decaying seed. A complete retained snapshot remains usable even if a later
+incumbent message lacks explicit-master auxiliaries.
 
 The underlying ``--lshaped-stabilization-reference feasible_average`` policy
 is used for the moving portion and fallback. It takes an iteration-decayed
@@ -417,34 +401,10 @@ For custom candidate-validation callbacks, only approved evaluated points may
 seed/update the moving reference; no extra callback/completion solve is made
 solely for averaging.
 
-Two alternative initialization modes are available. ``initial-reference ipopt``
-uses a constant-objective feasibility solve. ``initial-reference center`` uses
-``sum(0.5*scaled_distance**2) - strength*sum(log(1e-6+scaled_bound_slack))``,
-with ``--lshaped-stabilization-center-strength`` defaulting to 0.01. The
-positive log shift permits bounds forced active by other constraints. These
-modes use the same acceptance and fallback checks.
-
-The Python API also accepts ``stabilization_ipopt_options`` for native controls.
-``--lshaped-stabilization-ipopt-start xbar`` initializes policy variables at
-xbar, projected to their bounds, and leaves Ipopt's native bound push intact.
-The default is ``xbar``; ``midpoint`` initializes policy variables at their
-bound midpoints. Auxiliary variables use midpoint initialization
-in both modes and fixed variables are preserved. This changes the solver's
-starting point, not the proximity objective or reference retention policy.
-For ``stabilization_ipopt_options``,
-its explicit ``mu_target`` overrides ``stabilization_ipopt_mu_target``;
-``OF_mu_target`` takes precedence if both forms are supplied. The proximity
-initializer sends this option through Pyomo's temporary Ipopt options file,
-so it also works with AMPL drivers that do not recognize ``mu_target`` as a
-command-line keyword. This preserves the same quadratic objective and positive
-barrier target. Pyomo's ``OF_`` options cannot be combined with an explicit
-``option_file_name``; supply file options through ``stabilization_ipopt_options``
-using the ``OF_`` prefix instead. Nonzero
-bound relaxation is rejected. Diagnostics in ``interior_reference`` report
-acceptance, target, Ipopt solve time, total search time, rounds, recourse
-evaluations, generated feasibility cuts, displacement, bound margins and
-weighted recourse cost. Startup prints acceptance, rounds, cut count, elapsed
-time and displacement from xbar.
+Diagnostics in ``interior_reference`` report acceptance, target distance,
+QP/LP solve time, total search time, rounds, recourse evaluations, generated
+feasibility and optimality cuts, displacement from xbar, and recourse cost.
+Startup logs identify each master solve and report the final search status.
 
 Explicit masters with unfixed auxiliary variables outside the shared first-stage
 vector use complete local snapshots for the average. They do not combine remote
@@ -555,8 +515,8 @@ with embedded scenarios are unsupported.
 ``--lshaped-complete-recourse`` asserts that recourse is feasible at every
 evaluated first-stage point. It raises an error identifying the scenario,
 candidate and solver termination condition instead of constructing the lazy
-feasibility model or generating feasibility cuts. This includes startup xbar,
-fractional LP/stabilization points and incumbent proposals. An ambiguous
+feasibility model or generating feasibility cuts. This includes scenario-local
+bootstrap solves, fractional LP/stabilization points and incumbent proposals. An ambiguous
 ``infeasibleOrUnbounded`` result also raises; no feasibility solve is used to
 disambiguate it. The default is off, preserving feasibility cut generation.
 The Python option is ``complete_recourse=True``; the retained legacy L-shaped
@@ -719,7 +679,7 @@ incumbent updates; the outer-bound marker remains unchanged.
 
 Initialization always reports compact ``global_toc`` milestones for model
 construction, wait-and-see LP setup and solves, initial recourse evaluation,
-and initial cut collection. Solution grouping and the Ipopt reference search
+and initial cut collection. Solution grouping and the QP reference search
 also report when they start, when enabled. These messages do not require
 ``--display-progress`` or ``--display-timing``.
 
@@ -814,16 +774,20 @@ the source of the point, use the immutable context installed before
 ``mpisppy.utils.lshaped.evaluation``. Its fields have these meanings:
 
 * ``evaluation_id`` is an opaque, hashable, run-local identifier shared across
-  scenarios and evaluator ranks for one logical point evaluation. Re-evaluating
-  the same candidate creates a new ID. Do not interpret its tuple structure or
+  scenarios and evaluator ranks for one logical evaluation batch. Runtime and
+  reference batches evaluate a common point; wait-and-see bootstrap batches
+  use each scenario's own point. Re-evaluating the same candidate creates a new
+  ID. Do not interpret its tuple structure or
   equate it with the candidate number printed in evaluation logs.
 * ``candidate_id`` correlates runtime work with the candidate number in the
-  logs. Startup xbar and reference searches use ``0``; wait-and-see has no
+  logs. Startup recourse and reference searches use ``0``; wait-and-see has no
   shared candidate and uses ``None``.
 * ``source`` identifies the evaluated point: ``stabilized_master``, ``master``
   (including raw-master checks and fallbacks), ``rens``, ``rins``,
   ``local_search``, or ``external`` for other policy-source labels. Startup uses
-  ``wait_and_see``, ``startup_xbar``, and ``startup_reference``. Each reference
+  ``wait_and_see``, ``startup_wait_and_see``, and ``startup_reference``.
+  The first two identify batches at scenario-specific wait-and-see policies;
+  ``startup_reference`` identifies a common policy. Each reference
   search round has a distinct evaluation ID.
 * ``phase`` is ``wait_and_see``, ``recourse``, or ``feasibility``. Ordinary and
   elastic solves retain the same evaluation ID, candidate ID, and source; only

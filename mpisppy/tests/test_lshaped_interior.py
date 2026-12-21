@@ -1,15 +1,11 @@
-"""Optional interior startup references preserve master and bound semantics."""
+"""QP startup margins, economic proposals, cut banking and certification."""
 
-import time
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pyomo.environ as pyo
-from pyomo.common.errors import ApplicationError
-from pyomo.common.tempfiles import TempfileManager
-from pyomo.opt import SolutionStatus, SolverResults
+from pyomo.opt import SolverResults
 
 from mpisppy import MPI
 from mpisppy.opt.lshaped_driver import MasterOutcome, MasterValidationCache
@@ -43,313 +39,130 @@ class TestInteriorReference(unittest.TestCase):
     def test_defaults_and_disabled_stabilization(self):
         options = {}
         validate_stabilization_options(options)
-        self.assertEqual(options['stabilization_initial_reference'], 'proximity')
+        self.assertEqual(options['stabilization_initial_reference'], 'qp')
+        self.assertEqual(options['stabilization_target_distance'], 1e-3)
         self.assertEqual(options['stabilization_initial_reference_weight'], 1.)
-        self.assertEqual(options['stabilization_ipopt_mu_target'], 1e-6)
-        self.assertEqual(options['stabilization_ipopt_start'], 'xbar')
         for options, embedded in (({'synchronous_stabilization': False}, ()), ({}, ('s',))):
             validate_stabilization_options(options, embedded)
-            self.assertFalse(options['synchronous_stabilization'])
-            self.assertEqual(options['stabilization_initial_reference'], 'xbar')
+            self.assertEqual(options['stabilization_initial_reference'], 'none')
+        for bad in (-1., float('inf'), float('nan'), True):
+            with self.subTest(distance=bad), self.assertRaisesRegex(ValueError, 'target_distance'):
+                validate_stabilization_options({'stabilization_target_distance': bad})
+        for mode in ('ipopt', 'proximity', 'center'):
+            with self.assertRaisesRegex(ValueError, 'replaced'):
+                validate_stabilization_options({'stabilization_initial_reference': mode})
+        with self.assertRaisesRegex(ValueError, 'Removed'):
+            validate_stabilization_options({'stabilization_ipopt_mu_target': 1e-6})
 
-    def test_missing_ipopt_recommends_installation(self):
-        solver = Mock()
-        solver.available.return_value = False
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
-            with self.assertRaisesRegex(RuntimeError, 'Install Ipopt.*conda install.*PATH.*strongly recommended') as caught:
-                propose_reference(master_data(), (0., 1.),
-                                  dict(stabilization_initial_reference='proximity'))
-        self.assertIn("stabilization_initial_reference='xbar'", str(caught.exception))
-        self.assertIn('stabilization_initial_reference_weight=0', str(caught.exception))
-        self.assertIn('--lshaped-stabilization-initial-reference xbar', str(caught.exception))
-        self.assertIn('--lshaped-stabilization-initial-reference-weight 0', str(caught.exception))
-
-    def test_solver_process_failure_restores_master_for_fallback(self):
-        data = master_data()
-        model = data['descriptor'].model
-        original = model.obj.expr
-        solver = Mock(options={})
-        solver.available.return_value = True
-        solver.solve.side_effect = ApplicationError('Ipopt process failed')
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
-            point, info = propose_reference(data, (0., 1.),
-                dict(stabilization_initial_reference='proximity'))
-        self.assertIsNone(point)
-        self.assertEqual(info['status'], 'solver_failed')
-        self.assertIn('Ipopt process failed', info['error'])
-        self.assertEqual(solver.options['OF_mu_target'], 1e-6)
-        self.assertIs(model.obj.expr, original)
-        self.assertTrue(all(v.value is None for v in data['cache'].variables))
-        self.assertNotIn('proposed_snapshot', data)
-
-    def test_reference_accepts_feasible_limit_but_rejects_unknown_solution(self):
-        for status in (SolutionStatus.feasible, SolutionStatus.unknown):
-            with self.subTest(status=status):
+    def test_margin_qp_then_economic_lp_preserves_model(self):
+        for name in ('highs', 'xpress_persistent', 'gurobi_persistent', 'cplex_persistent'):
+            if not pyo.SolverFactory(name).available(exception_flag=False):
+                continue
+            with self.subTest(solver=name):
                 data = master_data()
                 model = data['descriptor'].model
-                result = SolverResults()
-                result.solver.termination_condition = pyo.TerminationCondition.maxTimeLimit
-                result.solution.add().status = status
-                solver = Mock(options={})
-                solver.solve.return_value = result
-                def load(*args):
-                    model.x[0].set_value(.5, skip_validation=True)
-                    model.x[1].set_value(.5, skip_validation=True)
-                    model.aux.set_value(1.)
-                    model.eta.set_value(0.)
-                with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
-                     patch.object(model.solutions, 'load_from', side_effect=load) as loader:
-                    point, info = propose_reference(data, (0., 1.),
-                        dict(stabilization_initial_reference='proximity'))
-                if status == SolutionStatus.feasible:
-                    self.assertEqual(point, (.5, .5))
-                    self.assertEqual(info['status'], 'master_feasible')
-                    loader.assert_called_once()
-                else:
-                    self.assertIsNone(point)
-                    loader.assert_not_called()
-                self.assertTrue(all(v.value is None for v in data['cache'].variables))
+                expression = model.obj.expr
+                variables = tuple(model.component_data_objects(pyo.Var))
+                rows = tuple(model.component_data_objects(pyo.Constraint))
+                values = tuple(v.value for v in variables)
+                domains = tuple(v.domain for v in variables)
+                point, info = propose_reference(data, (.5, .5), dict(
+                    root_solver=name, root_solver_options={'threads': 1} if name.startswith('xpress') else {},
+                    stabilization_target_distance=.1, feasibility_tolerance=1e-7))
+                self.assertEqual(info['status'], 'master_feasible')
+                # Economic objective prefers the smallest x[0], not xbar=.5.
+                self.assertAlmostEqual(point[0], .1, places=5)
+                self.assertAlmostEqual(point[1], .9, places=5)
+                self.assertAlmostEqual(data['proposed_snapshot'][model.aux], .2, places=5)
+                # Eta's zero lower bound is not artificially tightened.
+                self.assertAlmostEqual(data['proposed_snapshot'][model.eta], 0.)
+                self.assertIs(model.obj.expr, expression)
+                self.assertEqual(tuple(model.component_data_objects(pyo.Constraint)), rows)
+                self.assertEqual(tuple(model.component_data_objects(pyo.Var)), variables)
+                self.assertEqual(tuple(v.value for v in variables), values)
+                self.assertEqual(tuple(v.domain for v in variables), domains)
 
-    def test_solver_accepted_reference_does_not_rescan_scaled_rows(self):
+    def test_absolute_inequality_margins_and_forced_face(self):
         data = master_data()
         model = data['descriptor'].model
-        model.balance.set_value(1e9*(model.x[0]+model.x[1]) == 1e9)
-        result = SolverResults()
-        result.solver.termination_condition = pyo.TerminationCondition.optimal
-        result.solution.add().status = SolutionStatus.optimal
-        solver = Mock(options={})
-        solver.solve.return_value = result
-        def load(*args):
-            model.x[0].set_value(.5, skip_validation=True)
-            model.x[1].set_value(.5+1e-14, skip_validation=True)
-            model.aux.set_value(1.)
-            model.eta.set_value(0.)
-            self.assertGreater(abs(pyo.value(model.balance.body)-1e9), 1e-6)
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
-             patch.object(model.solutions, 'load_from', side_effect=load):
-            point, info = propose_reference(data, (0., 1.),
-                dict(stabilization_initial_reference='proximity'))
+        model.extra = pyo.Constraint(expr=2*model.x[0] >= .4)
+        point, info = propose_reference(data, (.5, .5), dict(
+            root_solver='highs', stabilization_target_distance=.1))
         self.assertEqual(info['status'], 'master_feasible')
-        np.testing.assert_allclose(point, (.5, .5), atol=1e-12)
-
-    def test_unsolved_fixed_reference_still_checks_constructed_point(self):
-        data = master_data()
-        model = data['descriptor'].model
-        model.x.fix(0.)
-        model.aux.fix(0.)
-        solver = Mock(options={})
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
-            point, info = propose_reference(data, (0., 0.),
-                dict(stabilization_initial_reference='proximity'))
-        solver.solve.assert_not_called()
-        self.assertIsNone(point)
-        self.assertEqual(info['status'], 'infeasible_master')
-
-    def test_proximity_uses_quadratic_objective_and_positive_barrier_target(self):
-        solver = pyo.SolverFactory('ipopt')
-        if not solver.available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        data = master_data()
-        model = data['descriptor'].model
-        # This inequality, rather than a variable bound, limits the target.
-        model.limit = pyo.Constraint(expr=model.x[0] <= .8)
-        data['cache'] = MasterValidationCache(data['descriptor'])
-        original = model.obj.expr
-        solve = solver.solve
-        def check_objective(*args, **kwargs):
-            self.assertEqual(model.obj.expr.polynomial_degree(), 2)
-            self.assertEqual(model.x[0].value, .8)
-            self.assertEqual(solver.options['OF_mu_target'], 1e-4)
-            return solve(*args, **kwargs)
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
-                patch.object(solver, 'solve', side_effect=check_objective):
-            point, info = propose_reference(data, (.8, .2),
-                dict(stabilization_initial_reference='proximity',
-                     stabilization_ipopt_mu_target=1e-4))
-        self.assertEqual(info['status'], 'master_feasible')
-        self.assertGreater(point[0], .77)
-        self.assertLess(point[0], .799)
-        self.assertAlmostEqual(sum(point), 1.)
-        self.assertEqual(info['mu_target'], 1e-4)
-        self.assertEqual(info['center_strength'], 0.)
-        self.assertIsNone(info['bound_shift'])
-        self.assertIs(model.obj.expr, original)
-        self.assertTrue(all(v.value is None for v in data['cache'].variables))
-
-    def test_proximity_barrier_target_uses_native_options_file(self):
-        for configured, expected in (
-                ({}, 1e-6),
-                ({'stabilization_ipopt_mu_target': 1e-4}, 1e-4),
-                ({'stabilization_ipopt_options': {'mu_target': 2e-4}}, 2e-4),
-                ({'stabilization_ipopt_options': {'OF_mu_target': 3e-4}}, 3e-4),
-                ({'stabilization_ipopt_options': {'mu_target': 2e-4, 'OF_mu_target': 3e-4}}, 3e-4)):
-            with self.subTest(configured=configured):
-                solver = pyo.SolverFactory('ipopt')
-                def inspect_command(*args, **kwargs):
-                    with TempfileManager:
-                        command = solver.create_command_line('ipopt', ['reference.nl'])
-                        self.assertFalse(any(arg.startswith('mu_target=') for arg in command.cmd))
-                        filename = next(arg.split('=', 1)[1] for arg in command.cmd
-                                        if arg.startswith('option_file_name='))
-                        self.assertEqual(Path(filename).read_text(), f'mu_target {expected}\n')
-                    raise ApplicationError('stop after inspecting command')
-                with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
-                     patch.object(solver, 'available', return_value=True), \
-                     patch.object(solver, 'solve', side_effect=inspect_command):
-                    _, info = propose_reference(master_data(), (0., 1.),
-                        dict(stabilization_initial_reference='proximity', **configured))
-                self.assertEqual(info['mu_target'], expected)
-
-    def test_center_opens_bounds_near_xbar_and_restores_model(self):
-        solver = pyo.SolverFactory('ipopt')
-        if not solver.available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        data = master_data()
-        model = data['descriptor'].model
-        original = model.obj.expr
-        # Initialization is independent of the proximity target (0, 1).
-        solve = solver.solve
-        def check_midpoints(*args, **kwargs):
-            self.assertEqual(model.x[0].value, .5)
-            self.assertEqual(model.x[1].value, .5)
-            self.assertEqual(model.aux.value, 1.)
-            return solve(*args, **kwargs)
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
-                patch.object(solver, 'solve', side_effect=check_midpoints):
-            point, info = propose_reference(data, (0., 1.),
-                dict(stabilization_initial_reference='center', stabilization_ipopt_start='midpoint'))
-        self.assertEqual(info['status'], 'master_feasible')
-        self.assertGreater(point[0], .05)
-        self.assertLess(point[0], .15)
-        self.assertAlmostEqual(sum(point), 1.)
-        self.assertEqual(info['opened_bound_sides'], 2)
-        self.assertEqual(info['reference_near_bound_sides'], 0)
-        self.assertIs(model.obj.expr, original)
-        self.assertTrue(all(v.value is None for v in data['cache'].variables))
-        self.assertAlmostEqual(data['proposed_snapshot'][model.aux], 2*point[0])
-
-    def test_xbar_start_leaves_bound_push_to_ipopt(self):
-        data = master_data()
-        model = data['descriptor'].model
-        solver = Mock(options={})
-        solver.available.return_value = True
-        def inspect_start(*args, **kwargs):
-            self.assertEqual(model.x[0].value, 0.)
-            self.assertEqual(model.x[1].value, 1.)
-            self.assertEqual(model.aux.value, 1.)
-            self.assertEqual(solver.options['bound_relax_factor'], 0.)
-            self.assertNotIn('bound_push', solver.options)
-            raise ApplicationError('stop after checking solver input')
-        solver.solve.side_effect = inspect_start
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
-            point, info = propose_reference(data, (0., 1.), dict(
-                stabilization_initial_reference='proximity'))
-        self.assertIsNone(point)
-        self.assertEqual(info['initialization'], 'xbar_policy')
-        self.assertTrue(all(v.value is None for v in data['cache'].variables))
-
-    def test_center_handles_forced_bounds(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        data = master_data()
-        model = data['descriptor'].model
+        # Absolute row slack of .1 gives x[0]=.25, not .3.
+        self.assertAlmostEqual(point[0], .25, places=5)
+        self.assertFalse(hasattr(model, '_lshaped_margin_search'))
+        model.extra.deactivate()
         model.forced = pyo.Constraint(expr=model.x[0] == 0.)
-        data['cache'] = MasterValidationCache(data['descriptor'])
-        point, info = propose_reference(data, (0., 1.),
-            dict(stabilization_initial_reference='center'))
+        point, info = propose_reference(data, (.5, .5), dict(root_solver='highs'))
         self.assertEqual(info['status'], 'master_feasible')
-        self.assertAlmostEqual(point[0], 0., places=6)
-        self.assertEqual(info['opened_bound_sides'], 0)
-        self.assertTrue(model.forced.active)
+        self.assertAlmostEqual(point[0], 0.)
+        self.assertGreater(info['margin_shortfall_objective'], 0.)
 
-    def test_center_scaled_one_sided_and_unbounded_variables(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        model = pyo.ConcreteModel()
-        model.x = pyo.Var(range(5))
-        model.x[0].setlb(0.)
-        model.x[0].setub(100.)
-        model.x[1].setlb(2.)
-        model.x[2].setub(4.)
-        model.x[4].fix(7.)
-        model.eta = pyo.Var(bounds=(0., None))
-        model.obj = pyo.Objective(expr=model.eta, sense=pyo.maximize)
-        descriptor = MasterDescriptor(model, dict(enumerate(model.x.values())),
-                                      {'s': model.eta}, actual_cost=lambda: 0.)
-        data = dict(descriptor=descriptor, cache=MasterValidationCache(descriptor))
-        point, info = propose_reference(data, (0., 2., 4., 3., 7.),
-            dict(stabilization_initial_reference='center'))
-        self.assertEqual(info['status'], 'master_feasible')
-        self.assertGreater(point[0], 5.)
-        self.assertLess(point[0], 15.)
-        self.assertAlmostEqual(point[1], 2.1, places=4)
-        self.assertAlmostEqual(point[2], 3.9, places=4)
-        self.assertAlmostEqual(point[3], 3., places=5)
-        self.assertEqual(point[4], 7.)
-        self.assertFalse(model.obj.is_minimizing())
-        self.assertIsNone(model.x[0].value)
-
-    def test_invalid_center_strength(self):
-        for strength in (0., -1., float('inf'), float('nan'), True):
-            with self.subTest(strength=strength), self.assertRaisesRegex(ValueError, 'center_strength'):
-                validate_stabilization_options(dict(stabilization_center_strength=strength))
-
-    def test_reference_budget_validation(self):
-        for limit in (-1., float('inf'), float('nan'), True, '60'):
-            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, 'reference_time_limit'):
-                validate_stabilization_options(dict(stabilization_initial_reference_time_limit=limit))
-        for limit in (None, 0., 2.):
-            validate_stabilization_options(dict(stabilization_initial_reference_time_limit=limit))
-
-    def test_ipopt_preserves_domains_rows_and_objective_and_keeps_auxiliaries(self):
-        solver = pyo.SolverFactory('ipopt')
-        if not solver.available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
+    def test_maximizing_economic_objective_and_cleanup_on_error(self):
         data = master_data()
         model = data['descriptor'].model
-        expression = model.obj.expr
-        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
-            point, info = propose_reference(data, (0., 1.),
-                dict(stabilization_initial_reference='ipopt'))
+        model.obj.sense = pyo.maximize
+        model.obj.set_value(model.x[0]-model.eta)
+        point, info = propose_reference(data, (.5, .5), dict(
+            root_solver='highs', stabilization_target_distance=.1))
         self.assertEqual(info['status'], 'master_feasible')
-        self.assertEqual(solver.options['bound_relax_factor'], 0.)
+        self.assertAlmostEqual(point[0], .9, places=5)
+        self.assertEqual(model.obj.sense, pyo.maximize)
+        expression = model.obj.expr
+        solver = pyo.SolverFactory('highs')
+        with patch.object(solver, 'solve', side_effect=RuntimeError('backend error')), \
+                patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
+            with self.assertRaisesRegex(RuntimeError, 'margin QP failed'):
+                propose_reference(data, (.5, .5), dict(root_solver='highs'))
         self.assertIs(model.obj.expr, expression)
-        self.assertTrue(model.balance.active and model.link.active)
-        self.assertTrue(all(v.is_binary() for v in model.x.values()))
-        self.assertTrue(all(v.value is None for v in data['cache'].variables))
-        self.assertAlmostEqual(sum(point), 1.)
-        self.assertTrue(all(0 < value < 1 for value in point))
-        self.assertAlmostEqual(data['proposed_snapshot'][model.aux], 2*point[0])
+        self.assertEqual(model.obj.sense, pyo.maximize)
+        self.assertTrue(model.x[0].is_binary())
+        self.assertFalse(hasattr(model, '_lshaped_margin_search'))
 
-    def test_nonzero_bound_relaxation_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'bound_relax_factor'):
-            validate_stabilization_options(dict(stabilization_initial_reference='ipopt',
-                stabilization_ipopt_options={'bound_relax_factor': 1e-8}))
+    def test_qp_capability_failure_has_no_fallback(self):
+        solver = Mock()
+        solver.available.return_value = True
+        solver.has_capability.return_value = False
+        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver) as factory:
+            with self.assertRaisesRegex(RuntimeError, 'continuous convex QP support'):
+                propose_reference(master_data(), (0., 1.), dict(root_solver='application_solver'))
+        factory.assert_called_once_with('application_solver')
+        solver.solve.assert_not_called()
 
-    def test_generic_configuration_exposes_reference_and_weight(self):
+    def test_nonoptimal_margin_solve_is_not_a_reference(self):
+        solver = pyo.SolverFactory('highs')
+        result = SolverResults()
+        result.solver.termination_condition = pyo.TerminationCondition.maxTimeLimit
+        with patch.object(solver, 'solve', return_value=result), \
+                patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver):
+            data = master_data()
+            point, info = propose_reference(data, (0., 1.), dict(root_solver='highs'))
+        self.assertIsNone(point)
+        self.assertNotIn('proposed_snapshot', data)
+        self.assertFalse(hasattr(data['descriptor'].model, '_lshaped_margin_search'))
+
+    def test_reference_budget_validation_and_skip(self):
+        for limit in (-1., float('nan'), float('inf'), True):
+            with self.assertRaisesRegex(ValueError, 'time_limit'):
+                validate_stabilization_options({'stabilization_initial_reference_time_limit': limit})
+        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', side_effect=AssertionError('expired')):
+            point, info = propose_reference(master_data(), (0., 1.), {'root_solver': 'highs'}, 0.)
+        self.assertIsNone(point)
+        self.assertEqual(info['status'], 'time_limit')
+
+    def test_generic_configuration_exposes_distance_and_modes(self):
         from mpisppy.tests.test_lshaped_integration import configuration
         from mpisppy.utils.cfg_vanilla import lshaped_runtime_options
         cfg = configuration()
-        cfg.import_argparse(cfg.create_parser('interior').parse_args([
-            '--lshaped-stabilization-initial-reference', 'ipopt',
-            '--lshaped-stabilization-initial-reference-weight', '0']))
-        options = lshaped_runtime_options(cfg)
-        self.assertEqual(options['stabilization_initial_reference'], 'ipopt')
-        self.assertEqual(options['stabilization_initial_reference_weight'], 0.)
-        cfg.import_argparse(cfg.create_parser('center').parse_args([
-            '--lshaped-stabilization-initial-reference', 'center',
-            '--lshaped-stabilization-center-strength', '.02',
-            '--lshaped-stabilization-initial-reference-weight', '1']))
-        options = lshaped_runtime_options(cfg)
-        self.assertEqual(options['stabilization_initial_reference'], 'center')
-        self.assertEqual(options['stabilization_center_strength'], .02)
-        self.assertEqual(options['stabilization_initial_reference_weight'], 1.)
-        cfg.import_argparse(cfg.create_parser('proximity').parse_args([
-            '--lshaped-stabilization-initial-reference', 'proximity']))
-        self.assertEqual(lshaped_runtime_options(cfg)['stabilization_initial_reference'], 'proximity')
-        cfg.import_argparse(cfg.create_parser('budget').parse_args([
+        cfg.import_argparse(cfg.create_parser('reference').parse_args([
+            '--lshaped-stabilization-initial-reference', 'qp',
+            '--lshaped-stabilization-target-distance', '.02',
             '--lshaped-stabilization-initial-reference-time-limit', '12.5']))
-        self.assertEqual(lshaped_runtime_options(cfg)['stabilization_initial_reference_time_limit'], 12.5)
+        options = lshaped_runtime_options(cfg)
+        self.assertEqual(options['stabilization_initial_reference'], 'qp')
+        self.assertEqual(options['stabilization_target_distance'], .02)
+        self.assertEqual(options['stabilization_initial_reference_time_limit'], 12.5)
 
     def test_complete_snapshot_seeds_fractional_reference_and_retained_weight(self):
         data = master_data()
@@ -358,7 +171,7 @@ class TestInteriorReference(unittest.TestCase):
                                            (model.aux, 1.), (model.eta, 3.)))
         context = MasterBuildContext(('s',), ('x', 'y'), {'s': 0.}, (), True, 0.)
         options = dict(root_solver='highs', synchronous_stabilization=True,
-            stabilization_initial_reference='ipopt', stabilization_initial_reference_weight=.2,
+            stabilization_initial_reference='qp', stabilization_initial_reference_weight=.2,
             stabilization_adaptive_alpha=False, stabilization_alpha=.2)
         owner = LShapedMasterModel(('s',), context, 'interior-test', options=options,
             mpicomm=MPI.COMM_SELF, startup_reference_data=data, startup_anchor=((.5, .5), (3.,)))
@@ -388,7 +201,7 @@ class TestInteriorReference(unittest.TestCase):
         context = MasterBuildContext(('s',), ('x', 'y'), {'s': 0.}, (), True, 0.)
         owner = LShapedMasterModel(('s',), context, 'fixed-reference', options=dict(
             root_solver='highs', synchronous_stabilization=True,
-            stabilization_reference='incumbent', stabilization_initial_reference='proximity',
+            stabilization_reference='incumbent', stabilization_initial_reference='qp',
             stabilization_initial_reference_weight=1., stabilization_alpha=.2,
             stabilization_adaptive_alpha=False), mpicomm=MPI.COMM_SELF,
             startup_reference_data=data, startup_anchor=((.5, .5), (3.,)))
@@ -407,162 +220,49 @@ class TestInteriorReference(unittest.TestCase):
         self.assertTrue(owner.validation_cache.feasible(1e-6, check_integrality=False))
 
 
-@unittest.skipUnless(MPI.COMM_WORLD.Get_size() == 3, 'requires three ranks')
+@unittest.skipUnless(MPI.COMM_WORLD.size == 3, 'requires three ranks')
 class TestInteriorReferenceMPI(unittest.TestCase):
-    def test_first_proposal_overlaps_xbar_evaluation(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        from mpisppy.opt.lshaped import solve_lshaped
-        from mpisppy.tests.test_lshaped_startup import scenario
-        from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
-        evaluate = StandardL1CutGenerator.evaluate_recourse
-        world = MPI.COMM_WORLD
-        for neighborhood in (False, True):
-            with self.subTest(neighborhood=neighborhood):
-                main_rank = 1 if neighborhood else 2
-                comm = world.Split(0 if world.rank <= main_rank else MPI.UNDEFINED, world.rank)
-                evaluations = []
-                def overlap():
-                    request = comm.Ibarrier()
-                    deadline = time.monotonic() + 10.
-                    while not request.Test():
-                        self.assertLess(time.monotonic(), deadline,
-                                        'Ipopt proposal did not overlap xbar evaluation')
-                        time.sleep(.001)
-                def propose(*args, **kwargs):
-                    overlap()
-                    return propose_reference(*args, **kwargs)
-                def recourse(oracle, index, candidate_id, values, **kwargs):
-                    if candidate_id == 0:
-                        if not evaluations:
-                            overlap()
-                        evaluations.append(kwargs.get('generate_cut', True))
-                    return evaluate(oracle, index, candidate_id, values, **kwargs)
-                try:
-                    with patch('mpisppy.utils.lshaped.interior.propose_reference',
-                               side_effect=propose) as proposal, \
-                            patch.object(StandardL1CutGenerator, 'evaluate_recourse', recourse):
-                        result = solve_lshaped(('a', 'b'), scenario, dict(
-                            root_solver='highs', sp_solver='highs', neighborhood_master=neighborhood,
-                            cut_group_max_count=1, max_iter=40, abs_gap=1e-6, rel_gap=0.))
-                    self.assertEqual(result.termination, 'optimal')
-                    self.assertAlmostEqual(result.inner_bound, 8.75)
-                    if world.rank == main_rank:
-                        self.assertEqual(proposal.call_count, 1)
-                        self.assertEqual(result.local_diagnostics['interior_reference']['status'], 'accepted')
-                    elif world.rank < main_rank:
-                        # Both xbar cuts and centered-point certification remain.
-                        self.assertIn(True, evaluations)
-                        self.assertIn(False, evaluations)
-                        self.assertEqual(evaluations, sorted(evaluations, reverse=True))
-                finally:
-                    if comm != MPI.COMM_NULL:
-                        comm.Free()
-
-    def test_default_fixed_proximity_reference(self):
-        self._check_fixed_reference(None)
-
-    def test_center_with_fixed_reference(self):
-        self._check_fixed_reference('center')
-
-    def test_proximity_with_fixed_reference(self):
-        self._check_fixed_reference('proximity')
-
-    def _check_fixed_reference(self, method):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        from mpisppy.opt.lshaped import solve_lshaped
-        from mpisppy.tests.test_lshaped_startup import scenario
-        options = dict(
-            root_solver='highs', sp_solver='highs', neighborhood_master=True,
-            cut_group_max_count=1, max_iter=40, abs_gap=1e-6, rel_gap=0.)
-        if method is not None:
-            options.update(stabilization_initial_reference=method,
-                           stabilization_initial_reference_weight=1.)
-        result = solve_lshaped(('a', 'b'), scenario, options)
-        self.assertEqual(result.termination, 'optimal')
-        self.assertAlmostEqual(result.inner_bound, 8.75)
-        if MPI.COMM_WORLD.rank == 1:
-            self.assertEqual(result.local_diagnostics['interior_reference']['status'], 'accepted')
-            stats = result.local_diagnostics['synchronous_stabilization']
-            self.assertEqual(result.local_diagnostics['interior_reference']['method'], method or 'proximity')
-            if method is None:
-                self.assertEqual(result.local_diagnostics['interior_reference']['mu_target'], 1e-6)
-                self.assertEqual(result.local_diagnostics['interior_reference']['initialization'], 'xbar_policy')
-            self.assertEqual(stats['initial_reference_weight'], 1.)
-
-    def test_retained_xbar_with_grouping_and_heuristic_without_ipopt(self):
-        from mpisppy.opt.lshaped import solve_lshaped
-        from mpisppy.tests.test_lshaped_startup import scenario
-        with patch('mpisppy.utils.lshaped.interior.propose_reference',
-                   side_effect=AssertionError('unexpected Ipopt solve')):
-            result = solve_lshaped(('a', 'b'), scenario, dict(
-                root_solver='highs', sp_solver='highs', neighborhood_master=True,
-                cut_group_max_count=1, stabilization_initial_reference='xbar',
-                stabilization_initial_reference_weight=.1,
-                max_iter=40, abs_gap=1e-6, rel_gap=0.))
-        self.assertEqual(result.termination, 'optimal')
-        self.assertAlmostEqual(result.inner_bound, 8.75)
-        if MPI.COMM_WORLD.rank == 1:
-            self.assertNotIn('interior_reference', result.local_diagnostics)
-            stats = result.local_diagnostics['synchronous_stabilization']
-            self.assertEqual(stats['startup_anchor_status'], 'accepted')
-            self.assertEqual(stats['initial_reference_weight'], .1)
-
-    def test_full_startup_with_grouping_and_heuristic(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
-        from mpisppy.opt.lshaped import solve_lshaped
-        from mpisppy.tests.test_lshaped_startup import scenario
-        result = solve_lshaped(('a', 'b'), scenario, dict(
-            root_solver='highs', sp_solver='highs', neighborhood_master=True,
-            cut_group_max_count=1, stabilization_initial_reference='ipopt',
-            max_iter=40, abs_gap=1e-6, rel_gap=0.))
-        self.assertEqual(result.termination, 'optimal')
-        self.assertAlmostEqual(result.inner_bound, 8.75)
-        if MPI.COMM_WORLD.rank == 1:
-            self.assertEqual(result.local_diagnostics['interior_reference']['status'], 'accepted')
-            self.assertEqual(result.local_diagnostics['synchronous_stabilization']['startup_anchor_status'], 'accepted')
-
-    def test_repeated_infeasible_proposal_falls_back_to_xbar(self):
-        from mpisppy.opt.lshaped import solve_lshaped
-        from mpisppy.tests.test_lshaped_startup import scenario
-        def incomplete(name):
-            model = scenario(name)
-            if name == 'a':
-                model.y.setub(0.)
-            return model
-        def propose(data, xbar, options, remaining):
-            data['proposed_snapshot'] = pyo.ComponentMap(
-                (v, 0.) for v in data['cache'].variables)
-            return (0.,), dict(status='master_feasible', seconds=0.)
-        with patch('mpisppy.utils.lshaped.interior.propose_reference', propose):
-            result = solve_lshaped(('a', 'b'), incomplete, dict(
-                root_solver='highs', sp_solver='highs',
-                stabilization_initial_reference='ipopt', max_iter=40,
-                abs_gap=1e-6, rel_gap=0.))
-        self.assertEqual(result.termination, 'optimal')
-        self.assertAlmostEqual(result.inner_bound, 8.75)
-        if MPI.COMM_WORLD.rank == 2:
-            self.assertEqual(result.local_diagnostics['interior_reference']['status'], 'no_progress')
-            stats = result.local_diagnostics['synchronous_stabilization']
-            self.assertEqual(stats['startup_anchor_status'], 'accepted')
-            self.assertNotIn('initial_reference_weight', stats)
-
-    def test_incomplete_recourse_with_grouped_and_heuristic_masters(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
+    def test_bootstrap_with_groups_and_neighborhood(self):
         from mpisppy.opt.lshaped import solve_lshaped
         result = solve_lshaped(('a', 'b'), incomplete_scenario, dict(
             root_solver='highs', sp_solver='highs', neighborhood_master=True,
             cut_group_max_count=1, max_iter=40, abs_gap=1e-6, rel_gap=0.))
         self.assertEqual(result.termination, 'optimal')
         self.assertAlmostEqual(result.inner_bound, 8.75)
+        self.assertLessEqual(result.outer_bound, 8.75+1e-6)
         if MPI.COMM_WORLD.rank == 1:
-            diagnostics = result.local_diagnostics['interior_reference']
-            self.assertEqual(diagnostics['status'], 'accepted')
-            self.assertGreaterEqual(diagnostics['rounds'], 2)
-            self.assertGreaterEqual(diagnostics['feasibility_cuts'], 1)
+            info = result.local_diagnostics['interior_reference']
+            self.assertEqual(info['status'], 'accepted')
+            self.assertGreaterEqual(info['rounds'], 2)
+            self.assertGreaterEqual(info['feasibility_cuts'], 1)
+            self.assertGreater(info['optimality_cuts'], 0)
+            # The fractional reference seeds stabilization, while the reported
+            # incumbent above is the integer optimum.
+            self.assertGreater(result.local_diagnostics['synchronous_stabilization']['anchor_updates'], 0)
+
+    def test_disabled_reference_does_not_call_qp(self):
+        from mpisppy.opt.lshaped import solve_lshaped
+        with patch('mpisppy.utils.lshaped.interior.propose_reference',
+                   side_effect=AssertionError('QP must be skipped')):
+            result = solve_lshaped(('a', 'b'), incomplete_scenario, dict(
+                root_solver='highs', sp_solver='highs', neighborhood_master=True,
+                stabilization_initial_reference='none', max_iter=40,
+                abs_gap=1e-6, rel_gap=0.))
+        self.assertEqual(result.termination, 'optimal')
+        self.assertAlmostEqual(result.inner_bound, 8.75)
+
+    def test_explicit_xbar_certification(self):
+        from mpisppy.opt.lshaped import solve_lshaped
+        from mpisppy.tests.test_lshaped_startup import scenario
+        with patch('mpisppy.utils.lshaped.interior.propose_reference',
+                   side_effect=AssertionError('xbar must not use QP')):
+            result = solve_lshaped(('a', 'b'), scenario, dict(
+                root_solver='highs', sp_solver='highs', neighborhood_master=True,
+                stabilization_initial_reference='xbar', max_iter=40,
+                abs_gap=1e-6, rel_gap=0.))
+        self.assertEqual(result.termination, 'optimal')
+        if MPI.COMM_WORLD.rank == 1:
+            self.assertEqual(result.local_diagnostics['interior_reference']['status'], 'accepted')
 
 
 def incomplete_scenario(name):
@@ -590,7 +290,7 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
         self.state, self.bootstrap = initialize(MPI.COMM_SELF, cache, metadata, self.context,
             dict(sp_solver=solver, sp_solver_options={'threads': 1} if 'xpress' in solver else {},
                  synchronous_stabilization=True), split_recourse)
-        self.options = dict(stabilization_initial_reference='proximity')
+        self.options = dict(stabilization_initial_reference='qp', root_solver='highs')
         self.hooks = []
 
     def builder(self, context):
@@ -602,11 +302,28 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
     def search(self, remaining=lambda: None):
         oracle, handles, models, pools = self.state
         return initialize_reference(MPI.COMM_SELF, oracle, models, pools, self.context,
-            (1.75,), self.options, self.builder, self.hooks.append, remaining)
+            (1.75,), self.options, self.builder, self.hooks.append, remaining, initial_cuts=self.bootstrap)
+
+    def test_restricted_reference_keeps_wait_and_see_bound(self):
+        from mpisppy.utils.lshaped.prepare import scenario_metadata, split_recourse
+        from mpisppy.utils.lshaped.startup import initialize
+        models = {name: incomplete_scenario(name) for name in ('a', 'b')}
+        metadata = {name: scenario_metadata(model, 2) for name, model in models.items()}
+        options = dict(self.options, sp_solver='highs', synchronous_stabilization=True)
+        state, cuts = initialize(MPI.COMM_SELF, models, metadata, self.context,
+            options, split_recourse, master_builder=self.builder)
+        oracle = state[0]
+        self.assertEqual(options['_interior_reference']['status'], 'accepted')
+        # Wait-and-see is .25*(2+2.5) + .75*(7+1.5) = 7.5.
+        self.assertAlmostEqual(options['startup_outer_bound'], 7.5)
+        point, etas = oracle.startup_lp_anchor
+        # The continuous optimum is 8.25 at x=2.5. Margin restrictions
+        # deliberately raise the reference objective above that optimum.
+        self.assertGreater(point[0] + sum(etas), 8.25 + 1e-4)
+        self.assertFalse(float(point[0]).is_integer())
+        self.assertTrue(any(not cut.eta_coefficients for cut in cuts))
 
     def test_certifies_after_adding_feasibility_cut_without_model_churn(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
         cuts, info = self.search()
         self.assertEqual(info['status'], 'accepted')
         self.assertEqual(info['rounds'], 2)
@@ -622,12 +339,27 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
         self.assertFalse(hasattr(data['descriptor'].model, '_lshaped_reference_cuts'))
         self.assertNotIn('reference_cuts', data)
         self.assertNotIn('proposed_snapshot', data)
-        for cut in cuts:
-            self.assertFalse(cut.eta_coefficients)
+        self.assertTrue(any(cut.eta_coefficients for cut in cuts))
+        for cut in (c for c in cuts if not c.eta_coefficients):
             self.assertLessEqual(cut.violation({'ROOT:0': 2.5}, {}), 1e-7)
             self.assertGreater(cut.violation({'ROOT:0': 1.75}, {}), 1e-7)
 
-    def test_zero_or_expired_global_budget_skips_ipopt(self):
+    def test_successful_reference_banks_new_optimality_cuts(self):
+        from mpisppy.tests.test_lshaped_startup import scenario
+        self.prepare(creator=scenario)
+        cuts, info = self.search()
+        self.assertEqual(info['status'], 'accepted')
+        self.assertEqual(info['rounds'], 1)
+        bootstrap_ids = {cut.cut_id for cut in self.bootstrap}
+        final_optimality = [cut for cut in cuts if cut.eta_coefficients
+                           and cut.cut_id not in bootstrap_ids]
+        self.assertTrue(final_optimality, 'successful reference cuts must be delivered')
+        point, costs = self.state[0].startup_lp_anchor
+        for cut in final_optimality:
+            self.assertAlmostEqual(cut.violation({'ROOT:0': point[0]},
+                dict(zip(('a', 'b'), costs))), 0.)
+
+    def test_zero_or_expired_global_budget_skips_qp(self):
         for local_limit, global_limit in ((0., None), (60., 0.)):
             self.options['stabilization_initial_reference_time_limit'] = local_limit
             with patch('mpisppy.utils.lshaped.interior.propose_reference',
@@ -638,9 +370,8 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
             self.assertEqual(cuts, ())
 
     def test_xpress_persistent_feasibility_search_and_budget_restore(self):
-        if (not pyo.SolverFactory('xpress_persistent').available(exception_flag=False)
-                or not pyo.SolverFactory('ipopt').available(exception_flag=False)):
-            self.skipTest('Xpress persistent and Ipopt required')
+        if not pyo.SolverFactory('xpress_persistent').available(exception_flag=False):
+            self.skipTest('Xpress persistent required')
         self.prepare('xpress_persistent')
         self.options['stabilization_initial_reference_time_limit'] = 60.
         cuts, info = self.search()
@@ -657,8 +388,6 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
         self.assertEqual(solver._solver_model.controls.maxtime, 0)
 
     def test_necessarily_tight_recourse_face_needs_no_positive_margin(self):
-        if not pyo.SolverFactory('ipopt').available(exception_flag=False):
-            self.skipTest('Ipopt unavailable')
         def face(name):
             model = incomplete_scenario(name)
             if name == 'b':
@@ -670,8 +399,8 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
         self.assertEqual(info['status'], 'accepted')
         self.assertGreaterEqual(info['rounds'], 3)
         self.assertAlmostEqual(self.state[0].startup_lp_anchor[0][0], 2.5, places=6)
-        self.assertTrue(any(cut.coefficients[0] > 0 for cut in cuts))
-        self.assertTrue(any(cut.coefficients[0] < 0 for cut in cuts))
+        self.assertTrue(any(cut.coefficients[0] > 0 for cut in cuts if not cut.eta_coefficients))
+        self.assertTrue(any(cut.coefficients[0] < 0 for cut in cuts if not cut.eta_coefficients))
 
     def test_timeout_retains_completed_cuts_but_not_partial_reference(self):
         now = [0.]
@@ -691,30 +420,9 @@ class TestReferenceFeasibilitySearch(unittest.TestCase):
             cuts, info = self.search()
         self.assertEqual(info['status'], 'time_limit')
         self.assertEqual(info['recourse_evaluations'], 1)
-        self.assertTrue(cuts)
+        self.assertTrue(any(not cut.eta_coefficients for cut in cuts))
         self.assertNotIn('snapshot', oracle.startup_reference_data)
         self.assertIsNone(oracle.startup_lp_anchor[1])
-
-    def test_early_proposal_budget_includes_overlap_and_cleans_snapshot(self):
-        oracle, _, models, pools = self.state
-        data = self.builder(self.context)
-        data['proposed_snapshot'] = pyo.ComponentMap()
-        self.options['stabilization_initial_reference_time_limit'] = 1.
-        with patch('mpisppy.utils.lshaped.interior.time.monotonic', return_value=2.), \
-                patch('mpisppy.utils.lshaped.interior.propose_reference',
-                      side_effect=AssertionError('proposal repeated')), \
-                patch.object(oracle, 'evaluate_recourse', side_effect=AssertionError('expired evaluation')):
-            cuts, info = initialize_reference(MPI.COMM_SELF, oracle, models, pools, self.context,
-                (1.75,), self.options, lambda context: data, self.hooks.append, lambda: None,
-                initial_proposal=((2.5,), dict(status='master_feasible', seconds=.5)), started=0.)
-        self.assertEqual(info['status'], 'time_limit')
-        self.assertEqual(info['elapsed_seconds'], 2.)
-        self.assertEqual(info['seconds'], .5)
-        self.assertEqual(info['rounds'], 1)
-        self.assertEqual(cuts, ())
-        self.assertNotIn('proposed_snapshot', data)
-        self.assertNotIn('snapshot', data)
-        self.assertFalse(hasattr(data['descriptor'].model, '_lshaped_reference_cuts'))
 
     def test_solver_budget_restored_and_explicit_tighter_limit_respected(self):
         oracle = self.state[0]

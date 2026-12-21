@@ -13,6 +13,7 @@ from pyomo.opt.results import SolverResults
 from mpisppy import MPI
 from mpisppy.opt.lshaped_driver import Coordinator, MasterValidationCache, solve_master
 from mpisppy.utils import sputils
+from mpisppy.utils.lshaped.cuts import StandardL1CutGenerator
 from mpisppy.utils.lshaped.master import (
     MasterBuildContext,
     MasterDescriptor,
@@ -58,8 +59,13 @@ class TestStartup(unittest.TestCase):
         context = MasterBuildContext(('a', 'b'), ('ROOT:0',), {'a': None, 'b': None}, (),
                                      not maximizing, 0.)
         options = {'sp_solver': solver, 'synchronous_stabilization': True}
-        state, cuts = initialize(MPI.COMM_SELF, cache, metadata, context, options,
-                                 split_recourse)
+        evaluate = StandardL1CutGenerator.evaluate_recourse
+        self.startup_points = []
+        def record(oracle, index, candidate_id, values, **kwargs):
+            self.startup_points.append(tuple(values))
+            return evaluate(oracle, index, candidate_id, values, **kwargs)
+        with patch.object(StandardL1CutGenerator, 'evaluate_recourse', record):
+            state, cuts = initialize(MPI.COMM_SELF, cache, metadata, context, options, split_recourse)
         return state, cuts, options
 
     def test_initial_timeout_is_agreed_before_solver_setup(self):
@@ -93,13 +99,13 @@ class TestStartup(unittest.TestCase):
                 self.assertAlmostEqual(options['startup_outer_bound'],
                                        (-5.75 if maximizing else 5.75) + 2.25)
                 xbar = [cut for cut in cuts if not cut.cut_id.endswith('wait-and-see')]
-                self.assertEqual([cut.generating_point for cut in xbar], [(), (2.25,)])
+                self.assertEqual(self.startup_points, [(1.5,), (2.5,)])
                 self.assertEqual(xbar[0].variable_ids, ())
                 # Every row remains valid at independently solved recourse points.
                 oracle = state[0]
                 anchor_x, anchor_eta = oracle.startup_lp_anchor
                 self.assertEqual(anchor_x, (2.25,))
-                self.assertEqual(anchor_eta, (.25*sign*2, .75*(sign*7+.75)))
+                self.assertIsNone(anchor_eta)  # These were distinct scenario-local policies.
                 for x in (0., 1., 2.25, 3.):
                     values = [oracle.evaluate_scenario(i, 1, (x,)).objective for i in range(2)]
                     self.assertAlmostEqual(values[0], .25*(sign*2 + 3*max(0, 1.5-x)))
@@ -119,7 +125,7 @@ class TestStartup(unittest.TestCase):
                 context = MasterBuildContext(('a', 'b'), ('ROOT:0',),
                     {'a': None, 'b': None}, (), True, 0.)
                 options = {'sp_solver': 'highs', 'synchronous_stabilization': True,
-                           'stabilization_initial_reference': 'proximity'}
+                           'stabilization_initial_reference': 'qp'}
                 master_data = {}
                 def propose(data, *args):
                     data['proposed_snapshot'] = object()
@@ -163,7 +169,7 @@ class TestStartup(unittest.TestCase):
                 self.assertAlmostEqual(bound, sum(target))
                 np.testing.assert_allclose(values, target, atol=1e-10)
 
-    def test_xbar_rejected_when_one_scenario_has_infeasible_recourse(self):
+    def test_local_bootstrap_does_not_certify_infeasible_xbar(self):
         cache = {name: scenario(name) for name in ('a', 'b')}
         for name, model in cache.items():
             model.row.set_value(model.x+model.y >= (2.5 if name == 'a' else 1.5))
@@ -174,9 +180,11 @@ class TestStartup(unittest.TestCase):
             {'sp_solver': 'highs', 'synchronous_stabilization': True},
             split_recourse)
         self.assertEqual(state[0].startup_lp_anchor, ((1.75,), None))
-        self.assertTrue(any(not cut.eta_coefficients for cut in cuts))
+        self.assertTrue(all(cut.eta_coefficients for cut in cuts))
+        result = state[0].evaluate_scenario(0, 1, (1.75,))
+        self.assertEqual(result.status.value, 'infeasible')
 
-    def test_small_xbar_violation_retains_feasibility_cut(self):
+    def test_local_bootstrap_does_not_evaluate_small_xbar_violation(self):
         for tolerance in (1e-9, 1e-4):
             with self.subTest(tolerance=tolerance):
                 cache = {name: small_feasibility_scenario(name) for name in ('a', 'b')}
@@ -188,7 +196,8 @@ class TestStartup(unittest.TestCase):
                 state, cuts = initialize(MPI.COMM_SELF, cache, metadata, context, options, split_recourse)
                 self.assertNotIn('startup_termination', options)
                 self.assertEqual(state[0].startup_lp_anchor, ((5e-7,), None))
-                feasibility, = (cut for cut in cuts if not cut.eta_coefficients)
+                self.assertTrue(all(cut.eta_coefficients for cut in cuts))
+                feasibility = state[0].evaluate_scenario(1, 1, (5e-7,)).cut
                 self.assertEqual(feasibility.scenario_id, 'b')
                 self.assertAlmostEqual(feasibility.violation({'ROOT:0': 5e-7}, {}), 5e-7, delta=1e-12)
                 self.assertAlmostEqual(feasibility.violation({'ROOT:0': 0.}, {}), 0., delta=1e-12)

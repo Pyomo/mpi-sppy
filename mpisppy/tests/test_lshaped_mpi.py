@@ -133,7 +133,7 @@ class TestSynchronousLShaped(unittest.TestCase):
     def test_farmer_matches_extensive_form(self):
         names = farmer.scenario_names_creator(3)
         kwargs = {"num_scens": len(names)}
-        # Moving references exercise stabilization without requiring Ipopt.
+        # Exercise moving references from the explicitly certified xbar.
         options = self.options(
             valid_eta_lb={}, max_iter=50, display_timing=True,
             stabilization_initial_reference="xbar",
@@ -508,7 +508,9 @@ class TestSynchronousLShaped(unittest.TestCase):
             self.assertAlmostEqual(result.inner_bound, 8.75)
             self.assertAlmostEqual(result.outer_bound, 8.75)
             if MPI.COMM_WORLD.Get_rank() == 2:
-                self.assertEqual(len(states[0][2]), 4)
+                # Two baseline rows, two wait-and-see supporting rows, and
+                # two optimality rows from the certified reference.
+                self.assertEqual(len(states[0][2]), 6)
                 self.assertEqual(states[0][1], cap > 0)
                 self.assertFalse(states[-1][1])
                 self.assertTrue(states[-1][0].descriptor.first_stage_variables["ROOT:0"].is_integer())

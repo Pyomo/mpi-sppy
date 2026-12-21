@@ -234,19 +234,14 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     handles.x = pyo.Var(context.variable_ids)
     coordinates = dict(handles.x.items())
     oracle = StandardL1CutGenerator(complete_recourse=options.get('complete_recourse', False))
-    if options.get('stabilization_reference') == 'feasible_average':
-        oracle.startup_average_values = xbar
     oracle.solve_owner = solve_owner
     oracle.set_input(list(coordinates.values()), comm=MPI.COMM_SELF, variable_ids=context.variable_ids)
     decomposed = tuple(name for name in context.scenario_names if name not in embedded)
-    # Reuse the xbar evaluations for a relaxation-only stabilization reference.
-    # Reduce scalar costs/counts once; do not gather recourse primals or solve again.
-    anchor_costs = (np.zeros(len(decomposed)+1, dtype='d')
-                    if options.get('synchronous_stabilization', False) else None)
-    scenario_positions = {name: i for i, name in enumerate(decomposed)}
+    # Scenario-local policies are not a common certified reference.
+    oracle.startup_lp_anchor = (xbar, None)
     oracle.set_scenarios(decomposed)
     local_models, cuts = {}, []
-    bootstrap_keys = {"baseline": {}, "xbar": {}}
+    bootstrap_keys = {"baseline": {}, "wait_and_see": {}}
     pools = make_cut_pools(context, (name for name in cache if name not in embedded), options)
 
     def admit_bootstrap(cut, phase):
@@ -294,86 +289,43 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
             index = len(local_models)-1
             if expired():
                 break
-            evaluation = oracle.evaluate_recourse(index, 0, xbar)
+            evaluation = oracle.evaluate_recourse(index, 0, values)
             if evaluation.status == EvaluationStatus.NEEDS_FEASIBILITY:
                 if expired():
                     break
                 evaluation = oracle.evaluate_feasibility(
-                    index, 0, xbar, recourse_termination=evaluation.termination_condition)
+                    index, 0, values, recourse_termination=evaluation.termination_condition)
             if evaluation.status == EvaluationStatus.INTERRUPTED:
                 return True
             if evaluation.status not in (EvaluationStatus.OPTIMAL, EvaluationStatus.INFEASIBLE):
-                raise RuntimeError(f'Startup xbar recourse failed for {name}: {evaluation.status.value}')
-            if anchor_costs is not None and evaluation.status == EvaluationStatus.OPTIMAL:
-                if evaluation.objective is None or not math.isfinite(evaluation.objective):
-                    raise RuntimeError(f'Nonfinite startup xbar recourse objective for {name}')
-                anchor_costs[scenario_positions[name]] = evaluation.objective
-                anchor_costs[-1] += 1
-            admit_bootstrap(evaluation.cut, 'xbar')
+                raise RuntimeError(f'Startup wait-and-see recourse failed for {name}: {evaluation.status.value}')
+            admit_bootstrap(evaluation.cut, 'wait_and_see')
         return False
     # Grouping is now final. Release and finalize all masters while evaluator
     # ranks prepare recourse and generate their startup cuts.
     global_toc('L-shaped initialization: finalizing masters and preparing recourse with initial cuts',
                comm.Get_rank() == 0)
-    reference_requested = options.get('stabilization_initial_reference') in ('ipopt', 'center', 'proximity')
+    reference_requested = options.get('stabilization_initial_reference') in ('qp', 'xbar')
     reference_started = time.monotonic() if reference_requested else None
-    initial_proposal = reference_data = None
     def remaining_startup():
         return (None if options.get('time_limit') is None else
                 options['time_limit']-(time.monotonic()-started))
     if master_builder is not None and comm.Get_rank() == comm.Get_size()-1:
-        reference_data = master_builder(context)
-        if reference_requested:
-            from mpisppy.utils.lshaped.interior import propose_reference
-            budget = options.get('stabilization_initial_reference_time_limit',
-                                 DEFAULTS['stabilization_initial_reference_time_limit'])
-            limits = [value for value in (remaining_startup(),
-                      None if budget is None else budget-(time.monotonic()-reference_started))
-                      if value is not None]
-            global_toc('Ipopt startup reference: starting first proposal alongside xbar evaluation', True)
-            initial_proposal = propose_reference(reference_data, xbar, options,
-                                                 min(limits) if limits else None)
-            global_toc('Ipopt startup reference: first proposal finished; awaiting xbar evaluations', True)
+        master_builder(context)
+    global_toc('L-shaped initialization: starting recourse at scenario wait-and-see points',
+               comm.Get_rank() == 0)
     extension_hook('pre_solve_loop')
-    with evaluation_scope(solve_owner, 'startup_xbar', 0):
+    with evaluation_scope(solve_owner, 'startup_wait_and_see', 0):
         limited = prepare_local()
     extension_hook('post_solve_loop')
     if comm.allreduce(expired(), op=MPI.LOR):
         options['startup_termination'] = 'time_limit'
-        if reference_data is not None:
-            reference_data.pop('proposed_snapshot', None)
         return None, ()
     if comm.allreduce(limited, op=MPI.LOR):
         options['startup_termination'] = 'recourse_limit'
-        if reference_data is not None:
-            reference_data.pop('proposed_snapshot', None)
         return None, ()
     global_toc('L-shaped initialization: initial recourse evaluations completed',
                comm.Get_rank() == 0)
-    if anchor_costs is not None:
-        root = comm.Get_size()-1
-        totals = np.empty_like(anchor_costs) if comm.Get_rank() == root else None
-        comm.Reduce(anchor_costs, totals, op=MPI.SUM, root=root)
-        if totals is not None:
-            # None costs explicitly record that some scenario rejected xbar.
-            oracle.startup_lp_anchor = (xbar, context.aggregate_recourse_costs(dict(zip(decomposed, totals[:-1])))
-                                        if totals[-1] == len(decomposed) else None)
-    reference_cuts = ()
-    if reference_requested:
-        from mpisppy.utils.lshaped.interior import initialize_reference
-        global_toc('Ipopt startup reference: starting recourse certification', comm.Get_rank() == 0)
-        reference_cuts, diagnostics = initialize_reference(
-            comm, oracle, local_models, pools, context, xbar, options,
-            master_builder, extension_hook, remaining_startup,
-            initial_proposal=initial_proposal, started=reference_started)
-        options['_interior_reference'] = diagnostics
-        global_toc(f"Ipopt startup reference: {diagnostics['status']}; "
-                   f"{diagnostics['rounds']} rounds, {diagnostics['feasibility_cuts']} feasibility cuts; "
-                   f"elapsed {diagnostics['elapsed_seconds']:.3f}s; "
-                   f"maximum xbar displacement {diagnostics.get('max_xbar_displacement', 0.):.6g}",
-                   comm.Get_rank() == 0)
-        if comm.allreduce(expired(), op=MPI.LOR):
-            options['startup_termination'] = 'time_limit'
     global_toc('L-shaped initialization: collecting initial cuts for the master', comm.Get_rank() == 0)
     from mpisppy.utils.lshaped.numeric import NumericCodec, gather_numeric
     from mpisppy.utils.lshaped.protocol import transport_sizes
@@ -404,13 +356,12 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
                     optimality[name] = ((bootstrap_keys['baseline'][name],)
                         if options.get('max_cuts_per_scenario', 1) > len(chosen) else ())
             return AggregationSelection(tuple(feasibility), optimality)
-        for phase in ('baseline', 'xbar'):
+        for phase in ('baseline', 'wait_and_see'):
             selection = select_round(phase)
             cuts.extend(aggregation.combine(startup_candidate, selection, comm, comm.Get_size()-1, force=True,
                 limit=options.get('max_cuts_per_scenario', 1)))
     payload = codec.pack_cuts(cuts, startup_candidate)
-    # This baseline/xbar packet owns at most two rows per scenario. Reference
-    # feasibility cuts were already transferred in separate bounded packets.
+    # The two bootstrap rounds own at most two rows per scenario.
     _, limit = transport_sizes(context, options)
     gathered = gather_numeric(comm, payload, comm.Get_size()-1,
         2*limit+24*comm.Get_size())
@@ -419,12 +370,24 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
             return ()
         return codec.unpack_cuts(codec.merge_cut_packets(gathered, 0), startup_candidate)
     initial_cuts = decode_initial()
-    # Reference rows were transferred in bounded per-round packets. Merge only
-    # on the master; bootstrap and reference separation may share pool IDs.
-    initial_cuts = tuple({cut.cut_id: cut for cut in (*initial_cuts, *reference_cuts)}.values())
     for name, pool in pools.items():
         pool.mark_delivered(c.cut_id for c in cuts if c.scenario_id == name)
     if aggregation is not None:
         aggregation.mark_delivered()
     global_toc('L-shaped initialization: initial cuts ready', comm.Get_rank() == comm.Get_size()-1)
+    if reference_requested:
+        from mpisppy.utils.lshaped.interior import initialize_reference
+        global_toc('L-shaped startup reference: starting search and recourse certification', comm.Get_rank() == 0)
+        reference_cuts, diagnostics = initialize_reference(
+            comm, oracle, local_models, pools, context, xbar, options,
+            master_builder, extension_hook, remaining_startup,
+            initial_cuts=initial_cuts, started=reference_started)
+        options['_interior_reference'] = diagnostics
+        global_toc(f"L-shaped startup reference: {diagnostics['status']}; "
+                   f"{diagnostics['rounds']} rounds, {diagnostics['feasibility_cuts']} feasibility cuts, "
+                   f"{diagnostics['optimality_cuts']} optimality cuts; elapsed {diagnostics['elapsed_seconds']:.3f}s",
+                   comm.Get_rank() == 0)
+        initial_cuts = tuple({cut.cut_id: cut for cut in (*initial_cuts, *reference_cuts)}.values())
+        if comm.allreduce(expired(), op=MPI.LOR):
+            options['startup_termination'] = 'time_limit'
     return (oracle, handles, local_models, pools), initial_cuts

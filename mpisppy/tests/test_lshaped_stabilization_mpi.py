@@ -194,7 +194,7 @@ class TestStabilizationMPI(unittest.TestCase):
         self.assertFalse(any(e['source'] == 'master_evaluation' for e in result.incumbent_evaluations))
 
     def test_without_a_complete_startup_reference_uses_ordinary_separation(self):
-        # Without the new Ipopt proposal, xbar has no auxiliary completion.
+        # Without a QP/LP proposal, xbar has no auxiliary completion.
         result = self.solve(('a', 'b'), scenario,
             self.options(stabilization_initial_reference='xbar',
                          stabilization_initial_reference_weight=0.),
@@ -233,8 +233,8 @@ class TestStabilizationMPI(unittest.TestCase):
             if name == 'a':
                 model.y.setub(0.)
             return model
-        # Exercise rejection of xbar itself; the default Ipopt feasibility
-        # search now repairs this startup point before stabilization begins.
+        # Exercise rejection of xbar itself; the default QP/LP search instead
+        # finds a feasible reference before stabilization begins.
         options = self.options()
         options['stabilization_initial_reference'] = 'xbar'
         result = self.solve(('a', 'b'), incomplete, options, seed=None)
@@ -390,7 +390,9 @@ class TestStabilizationMPI(unittest.TestCase):
         for solver in ('xpress_persistent', 'gurobi_persistent', 'cplex_persistent'):
             if not all(MPI.COMM_WORLD.allgather(pyo.SolverFactory(solver).available(exception_flag=False))):
                 continue
-            options = self.options()
+            # Fix the reference for this two-point protocol test. The default
+            # economic startup can already select the raw optimum.
+            options = self.options(stabilization_initial_reference='xbar')
             options.update(root_solver=solver, sp_solver=solver,
                            root_solver_options={'threads': 1}, sp_solver_options={'threads': 1})
             with self.subTest(solver=solver):
