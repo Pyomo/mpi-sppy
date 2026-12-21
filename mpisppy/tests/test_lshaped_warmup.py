@@ -131,7 +131,7 @@ class TestWarmupMPI(unittest.TestCase):
              patch.object(lshaped_driver, 'global_toc', report), \
              patch.object(interior, 'global_toc', report):
             result = solve_lshaped(('a', 'b'), incomplete_scenario,
-                self.options(cut_group_max_count=1, lp_max_iter=0, max_iter=40,
+                self.options(cut_group_max_count=1, lp_max_iter=100, max_iter=40,
                              payload_words=4, control_payload_words=4))
         records = MPI.COMM_WORLD.allgather((observed, heuristics, messages))
         warmup = [entry for entry in records[0][0] if entry[0].phase == 'warmup']
@@ -144,7 +144,9 @@ class TestWarmupMPI(unittest.TestCase):
             self.assertFalse(candidate.incumbent_eligible)
         self.assertTrue(warmup[-1][-1])
         self.assertTrue(records[2][1])
-        self.assertGreaterEqual(records[2][1][0].candidate_id, warmup[-1][0].candidate_id)
+        self.assertGreater(records[2][1][0].candidate_id, warmup[-1][0].candidate_id)
+        self.assertEqual(records[2][1][0].phase, 'lp')
+        self.assertTrue(all(point.phase != 'warmup' for point in records[2][1]))
         logs = records[0][2] + records[1][2]
         self.assertTrue(any('warmup, startup_reference, round 1' in line for line in logs))
         self.assertTrue(any('recourse evaluation seconds' in line for line in logs))

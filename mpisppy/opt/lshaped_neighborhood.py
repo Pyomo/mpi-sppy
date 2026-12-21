@@ -152,7 +152,7 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
                              getattr(self, '_reference_incumbent_id', None))
         self.accept_incumbent_reference(incumbent)
         if (self.uses_relaxation_search and not self._main_mip_mode
-                and point is not None and point.phase in ('lp', 'warmup')):
+                and point is not None and point.phase == 'lp'):
             changed = self._adopt_main_lp(point)
             changed_rins = False
             active = getattr(self, '_active_neighborhood_key', None)
@@ -355,7 +355,7 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
             return None
         if time.monotonic() >= self.options.get('_solve_deadline', math.inf):
             return None
-        lp_mode = (point.phase in ('lp', 'warmup') if point is not None else
+        lp_mode = (point.phase == 'lp' if point is not None else
                    self.options.get('lp_max_iter', DEFAULTS['lp_max_iter']) != 0 and self.options.get('lp_time_limit') != 0)
         relaxation = self.uses_relaxation_search
         if relaxation and self._main_mip_mode:

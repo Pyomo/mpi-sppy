@@ -364,7 +364,11 @@ cuts and completed cuts from an interrupted batch. Neighborhood masters use
 the ordinary runtime cut-delivery path. Grouped optimality cuts retain full scenario
 coverage, using baseline rows for scenarios without a new optimality cut.
 
-Heuristic search waits for a first certified reference. ``global_toc`` reports
+Heuristic search waits for a first certified reference. The warm-up point seeds
+stabilization only; it is not sent to RENS/RINS as a neighborhood reference.
+In LP mode, heuristic search waits for a regular master LP point. In MIP mode,
+the neighborhood master can solve its own LP relaxation.
+``global_toc`` reports
 when warm-up switches to regular L-shaped rounds. Warm-up counts toward
 ``max_iter`` and the overall time limit, but not bound-stall accounting,
 the LP-to-MIP switching history or ``lp_max_iter``. The existing LP wall-clock

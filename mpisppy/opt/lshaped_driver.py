@@ -1153,7 +1153,9 @@ def hub_driver(hub):
                     screening_values=(), screening_eta_values=())
                 if len(channels) > 1:
                     references = [True] * len(channels)
-            if (not i and candidate.phase != 'incumbent' and len(channels) > 1
+            # Warm-up points seed stabilization only. Heuristic neighborhoods
+            # use ordinary master solutions, without the margin restrictions.
+            if (not i and candidate.phase not in ('incumbent', 'warmup') and len(channels) > 1
                     and reference_ready):
                 reference_point = replace(candidate, outer_bound=None,
                     values=candidate.screening_values or candidate.values,
