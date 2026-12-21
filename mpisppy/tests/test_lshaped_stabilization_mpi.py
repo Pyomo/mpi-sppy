@@ -111,6 +111,56 @@ class TestStabilizationMPI(unittest.TestCase):
         if MPI.COMM_WORLD.Get_rank() == 2:
             self.assertGreater(result.local_diagnostics['synchronous_stabilization']['separation_rounds'], 0)
 
+    def test_progress_recovery_delivers_raw_cuts_and_keeps_certified_optimum(self):
+        from mpisppy.cylinders.lshaped_master import LShapedMasterSpoke
+
+        def curved(name, mip=False, maximizing=False):
+            model = pyo.ConcreteModel()
+            model.x = pyo.Var(bounds=(0., 64.), domain=pyo.Integers)
+            model.y = pyo.Var(domain=pyo.NonNegativeReals)
+            x = model.x/16
+            demand = 1. if name == 'a' else 3.
+            model.rows = pyo.Constraint(range(1, 65), rule=lambda m, k:
+                m.y >= 2*(k/16)*(demand-x)-(k/16)**2)
+            sign = -1 if maximizing else 1
+            model.obj = pyo.Objective(expr=sign*(.73*x+model.y),
+                                      sense=pyo.maximize if maximizing else pyo.minimize)
+            model._mpisppy_probability = .5
+            attach_root_node(model, sign*.73*x, [model.x])
+            return model
+
+        published = []
+        publish = LShapedMasterSpoke.publish_candidate
+        def publishing(master, candidate):
+            published.append((candidate, master.opt.reference_warmup.active,
+                              master.opt.lshaped_diagnostics['synchronous_stabilization']['progress']['active']))
+            return publish(master, candidate)
+        # A deliberately large bound-progress tolerance exercises the recovery
+        # path on this small model without needing a long numerical plateau.
+        options = self.options(stabilization_progress_window=1,
+            stabilization_progress_abs_tol=100., stabilization_progress_rel_tol=0.,
+            stabilization_progress_recourse_abs_tol=1e-7,
+            stabilization_progress_recourse_rel_tol=0., lp_recourse_rel_tol=None)
+        options['stabilization_adaptive_alpha'] = False
+        for mip, maximizing in ((False, False), (True, True)):
+            with self.subTest(mip=mip, maximizing=maximizing):
+                published.clear()
+                options['lp_max_iter'] = 0 if mip else 100
+                with patch.object(LShapedMasterSpoke, 'publish_candidate', publishing):
+                    result = self.solve(('a', 'b'), curved, options, seed=None,
+                        scenario_creator_kwargs=dict(mip=mip, maximizing=maximizing))
+                self.check_snapshots(result, -1.92375 if maximizing else 1.92375)
+                if MPI.COMM_WORLD.rank == 2:
+                    stats = result.local_diagnostics['synchronous_stabilization']['progress']
+                    self.assertGreater(stats['recoveries'], 0, (stats, published))
+                    recovered = [candidate for candidate, warming, active in published if active and not warming]
+                    self.assertTrue(recovered)
+                    self.assertTrue(any(candidate.phase == ('mip' if mip else 'lp') for candidate in recovered))
+                    for candidate in recovered:
+                        self.assertEqual(candidate.source, 'master')
+                        self.assertTrue(candidate.deliver_cuts)
+                        self.assertFalse(candidate.screening_values)
+
     def test_closing_master_bound_stops_before_recourse_and_keeps_incumbent(self):
         from mpisppy.cylinders.lshaped_transport import MasterSpokeProtocol
         from mpisppy.opt.lshaped_models import LShapedEvaluatorModel

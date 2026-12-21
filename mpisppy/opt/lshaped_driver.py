@@ -566,7 +566,7 @@ def master_driver(master):
             # the loaded master variables. No second Pyomo validation traversal.
             screening = None
             if (not background and proposal is None and stabilization.enabled
-                    and stabilization.has_reference and not stabilization.raw_round_due):
+                    and stabilization.has_reference and not stabilization.raw_separation_due):
                 if options.get('evaluate_master_point', True):
                     original = _master_candidate(owner, candidate_id, outcome,
                         None, phase='incumbent', source='master_evaluation', deliver_cuts=False)
@@ -640,6 +640,7 @@ def master_driver(master):
             if evaluation is None or decision is None:
                 _pause()
         cuts, statuses = evaluation
+        stabilization.observe_progress(candidate, statuses)
         if stabilized:
             stabilization.feedback(cuts, statuses, separation=decision.get('alpha_feedback'),
                 elapsed=None if separation_started is None else time.monotonic()-separation_started)

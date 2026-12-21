@@ -616,6 +616,26 @@ class TestSynchronousStabilization(unittest.TestCase):
             self.assertTrue(s.apply(outcome))
             self.assertEqual(s.stats['recovery_rounds'], 1)
 
+    def test_tiny_cuts_do_not_reset_progress_recovery(self):
+        from mpisppy.tests.test_lshaped_stabilization_progress import trial, raw, results
+        owner = self.owner(stabilization_progress_window=1)
+        s = SynchronousStabilizer(owner)
+        self.seed(owner, s)
+        outcome = solve_master(owner)
+        for index in range(2):
+            point = trial(index)
+            s.observe_progress(point, results())
+            # Nonempty admitted cuts still count for the ordinary fallback,
+            # but cannot mask flat bounds and unresolved raw recourse error.
+            s.feedback([object()], results())
+            s.observe_progress(raw(point), results())
+        for _ in range(3):
+            s.feedback([object()], results())
+            self.assertFalse(s.apply(outcome))
+        self.assertEqual(s.stats['recovery_rounds'], 3)
+        self.assertEqual(s.stats['progress']['recoveries'], 1)
+        self.assertTrue(s.raw_separation_due)
+
     def test_only_improving_complete_anchors_replace_reference(self):
         owner = self.owner()
         s = SynchronousStabilizer(owner)

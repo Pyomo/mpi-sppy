@@ -316,6 +316,34 @@ The boolean algorithm controls also accept ``--no-lshaped-...`` (or ``--disable-
 for example ``--no-lshaped-stabilization-adaptive-alpha`` for fixed alpha,
 ``--no-lshaped-evaluate-master-point`` to disable the second evaluation.
 
+Stabilization also monitors certified bound progress and same-point raw recourse
+error. ``--lshaped-stabilization-progress-window`` defaults to five main-round
+intervals (six bound samples); zero disables this guard. If improvement over
+that window is at most ``stabilization_progress_abs_tol`` (default ``1e-6``)
+plus ``stabilization_progress_rel_tol`` (default ``1e-6``) times the larger of
+one and the endpoint bound magnitudes, recovery is eligible. It starts only
+when the matching raw point's recourse underestimation also exceeds
+``stabilization_progress_recourse_abs_tol`` (default ``1e-6``) plus
+``stabilization_progress_recourse_rel_tol`` (default ``1e-4``) times the larger
+of one and the absolute evaluated/estimated total objectives. Each option is
+available with the ``--lshaped-`` prefix and hyphens in place of underscores.
+Shared-eta scenario costs are summed before taking positive error; errors
+cannot cancel between separate eta groups.
+
+Recovery uses ordinary raw master separation, including cut delivery. It
+continues until the certified bound improves beyond its entry value by the
+progress tolerance, or a raw evaluation satisfies the recourse-error tolerance.
+A change between LP and MIP starts a fresh window. Tiny admitted cuts do not
+reset the guard. Warm-up, heuristic and advisory evaluations do not advance the
+bound window; advisory replies supply only the error for their matching raw
+point. No extra evaluation is requested: if raw evaluation is disabled or its
+certificate is missing, ineligible or unsuccessful, that reply cannot trigger
+this guard. The existing infeasible/no-cut trial fallback still applies.
+This changes separation strategy, not gap termination or incumbent eligibility.
+``global_toc`` reports recovery transitions, and the master's
+``synchronous_stabilization.progress`` diagnostics report the latest raw error,
+bound improvement and recovery count.
+
 The default separation reference is a **fixed, recourse-certified point** from
 ``--lshaped-stabilization-initial-reference qp``, with
 ``--lshaped-stabilization-target-distance 1e-3`` and

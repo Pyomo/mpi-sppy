@@ -12,7 +12,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from mpisppy import global_toc
 from mpisppy.utils.lshaped.defaults import DEFAULTS
+from mpisppy.utils.lshaped.stabilization_progress import StabilizationProgress
 
 STABILIZED_SOURCE = 'stabilized_master'
 
@@ -148,6 +150,15 @@ def validate_stabilization_options(options, embedded=()):
     adaptive = options.setdefault('stabilization_adaptive_alpha', DEFAULTS['stabilization_adaptive_alpha'])
     if not isinstance(adaptive, bool):
         raise ValueError('stabilization_adaptive_alpha must be boolean')
+    window = options.setdefault('stabilization_progress_window', DEFAULTS['stabilization_progress_window'])
+    if isinstance(window, bool) or not isinstance(window, int) or window < 0:
+        raise ValueError('stabilization_progress_window must be a nonnegative integer')
+    for suffix in ('abs_tol', 'rel_tol', 'recourse_abs_tol', 'recourse_rel_tol'):
+        key = 'stabilization_progress_' + suffix
+        value = options.setdefault(key, DEFAULTS[key])
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError(f'{key} must be finite and nonnegative')
     alpha = options.get('stabilization_alpha', .2)
     if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not math.isfinite(alpha) or not 0 < alpha < 1:
         raise ValueError('stabilization_alpha must be strictly between zero and one')
@@ -276,6 +287,7 @@ class SynchronousStabilizer:
         self._retained_startup_reference = None
         self.anchor_objective = None
         self.raw_round_due = False
+        self.progress = StabilizationProgress(owner)
         self.enabled = (owner.options.get('synchronous_stabilization', False) and cache.affine)
         self.adaptation = (AdaptiveAlpha(owner.options.get('stabilization_alpha', .2))
                            if self.enabled and owner.options.get('stabilization_adaptive_alpha', DEFAULTS['stabilization_adaptive_alpha']) else None)
@@ -305,6 +317,7 @@ class SynchronousStabilizer:
                           incomplete_anchors=0, reference_initialization='awaiting_incumbent')
         self.stats.update(anchor_kind=None, startup_anchor_status='unavailable')
         self.stats['trial_geometry'] = []
+        self.stats['progress'] = self.progress.stats
         if self.average_mode:
             self.stats.update(strategy='feasible_average', average_points=0,
                 average_half_life=self._average.half_life,
@@ -489,6 +502,20 @@ class SynchronousStabilizer:
                               reference_initialization='feasible_average')
             self.stats['anchor_updates'] += 1
 
+    def observe_progress(self, candidate, statuses):
+        if not self.enabled:
+            return
+        transition = self.progress.observe(candidate, statuses)
+        if transition is not None:
+            action = 'using raw master separation' if self.progress.active else 'ending progress recovery'
+            detail = ''
+            if self.progress.active:
+                stats = self.progress.stats
+                detail = (f'; bound improvement={stats["bound_improvement"]:.6g}'
+                          f'; raw evaluation {stats["raw_candidate_id"]} recourse error={stats["raw_error"]:.6g}'
+                          f' (relative={stats["raw_relative_error"]:.6g})')
+            global_toc(f'L-shaped stabilization: {action}; {transition}{detail}', True)
+
     def feedback(self, cuts, statuses, *, separation=None, elapsed=None):
         if any(s['status'] != 'optimal' for s in statuses):
             self.stats['infeasible_trials'] += 1
@@ -528,6 +555,10 @@ class SynchronousStabilizer:
         self.stats['next_alpha'] = self.adaptation.alpha
 
     @property
+    def raw_separation_due(self):
+        return self.raw_round_due or self.progress.active
+
+    @property
     def has_reference(self):
         return self.reference is not None or self._retained_startup_reference is not None
 
@@ -540,7 +571,7 @@ class SynchronousStabilizer:
         """
         if not self.enabled or outcome.termination != 'optimal':
             return False
-        if self.raw_round_due:
+        if self.raw_separation_due:
             self.raw_round_due = False
             self.stats['recovery_rounds'] += 1
             return False
