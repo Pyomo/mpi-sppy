@@ -182,7 +182,10 @@ class TestWarmupMPI(unittest.TestCase):
             if name == 'b':
                 model.row.set_value(model.x + model.y <= 2.5)
             return model
-        result = solve_lshaped(('a', 'b'), forced, self.options(max_iter=40))
+        # Warm-up must be allowed to bank multiple feasibility cuts even
+        # though its restricted objectives cannot improve the global bound.
+        result = solve_lshaped(('a', 'b'), forced,
+            self.options(max_iter=40, max_stalled_iters=1))
         self.assertEqual(result.termination, 'optimal')
         self.assertAlmostEqual(result.inner_bound, 8.25)
         if MPI.COMM_WORLD.rank == 1:

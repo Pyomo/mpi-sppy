@@ -26,7 +26,8 @@ def _margin_slacks(descriptor):
     """Absolute slack expressions for physical bounds and inequalities.
 
     Eta bounds and optimality rows approximate cost, not policy feasibility.
-    Equalities and fixed variables cannot be opened and are left unchanged.
+    Equalities, fixed variables and fixed row bodies cannot be opened and
+    are left unchanged. Original constraints remain active in both solves.
     """
     model = descriptor.model
     etas = {id(v) for v in descriptor.eta_variables.values()}
@@ -39,7 +40,8 @@ def _margin_slacks(descriptor):
             if bound is not None and math.isfinite(bound):
                 slacks.append(slack(bound))
     for row in model.component_data_objects(pyo.Constraint, active=True):
-        if row.equality or any(id(v) in etas for v in identify_variables(row.body)):
+        if (row.equality or pyo.is_fixed(row.body)
+                or any(id(v) in etas for v in identify_variables(row.body))):
             continue
         if row.has_lb():
             slacks.append(row.body-row.lower)

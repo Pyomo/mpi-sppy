@@ -1202,7 +1202,9 @@ def hub_driver(hub):
             if not i and group_feedback is not None:
                 group_feedback.observe(candidate, results, coordinator.iterations)
             _publish_bounds(hub, coordinator)
-            if candidate.phase != 'incumbent':
+            # Warm-up objectives are not bounds; useful feasibility cuts can
+            # leave both reported bounds unchanged without indicating a stall.
+            if candidate.phase not in ('incumbent', 'warmup'):
                 if hub.determine_termination(screen_trace=False) and coordinator.termination is None:
                     coordinator.termination = 'optimal' if coordinator.gap_met() else 'stalled'
             if getattr(owner, 'extensions', None) is not None:

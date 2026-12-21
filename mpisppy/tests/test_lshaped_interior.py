@@ -80,6 +80,34 @@ class TestInteriorReference(unittest.TestCase):
                 self.assertEqual(tuple(v.value for v in variables), values)
                 self.assertEqual(tuple(v.domain for v in variables), domains)
 
+    def test_nonadjustable_rows_remain_constraints_without_margin_penalties(self):
+        for fixed_variable in (False, True):
+            for feasible in (True, False):
+                with self.subTest(fixed_variable=fixed_variable, feasible=feasible):
+                    data = master_data()
+                    model = data['descriptor'].model
+                    if fixed_variable:
+                        model.fixed_value = pyo.Var(initialize=0.)
+                        model.fixed_value.fix()
+                        expression = model.fixed_value >= (0. if feasible else 1.)
+                    else:
+                        expression = pyo.Constraint.Feasible if feasible else pyo.Constraint.Infeasible
+                    model.nonadjustable = pyo.Constraint(expr=expression)
+                    data['cache'] = MasterValidationCache(data['descriptor'])
+                    point, info = propose_reference(data, (.5, .5), dict(
+                        root_solver='highs', stabilization_target_distance=.1))
+                    if feasible:
+                        self.assertEqual(info['status'], 'master_feasible')
+                        self.assertAlmostEqual(point[0], .1, places=5)
+                        self.assertAlmostEqual(point[1], .9, places=5)
+                        self.assertEqual(info['margin_sides'], 6)
+                        self.assertAlmostEqual(info['margin_shortfall_objective'], 0.)
+                    else:
+                        self.assertIsNone(point)
+                        self.assertNotIn('proposed_snapshot', data)
+                    self.assertTrue(model.nonadjustable.active)
+                    self.assertFalse(hasattr(model, '_lshaped_margin_search'))
+
     def test_absolute_inequality_margins_and_forced_face(self):
         data = master_data()
         model = data['descriptor'].model

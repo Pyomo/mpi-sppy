@@ -366,8 +366,9 @@ coverage, using baseline rows for scenarios without a new optimality cut.
 
 Heuristic search waits for a first certified reference. ``global_toc`` reports
 when warm-up switches to regular L-shaped rounds. Warm-up counts toward
-``max_iter`` and the overall time limit, but not the LP-to-MIP switching history
-or ``lp_max_iter``. The existing LP wall-clock budget still includes warm-up.
+``max_iter`` and the overall time limit, but not bound-stall accounting,
+the LP-to-MIP switching history or ``lp_max_iter``. The existing LP wall-clock
+budget still includes warm-up.
 
 ``--lshaped-stabilization-initial-reference-time-limit`` budgets the warm-up
 phase after wheel setup, including QP/LP solves and recourse certification.
@@ -711,7 +712,8 @@ these statistics. Master and evaluator work can overlap, so these durations
 should not be added to estimate elapsed time. Reporting uses scalar statistics
 on the existing collectives and does not add synchronization.
 
-``--max-stalled-iters`` counts normal master rounds.
+``--max-stalled-iters`` counts normal master rounds. Warm-up is excluded because
+its restricted objectives do not provide global bounds.
 Relative-gap termination uses mpi-sppy's standard denominator,
 ``max(1e-10, abs(inner_bound), abs(outer_bound))``. The global time limit
 includes startup and finishes the current blocking solve before stopping.
