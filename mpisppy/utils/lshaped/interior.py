@@ -55,14 +55,16 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
 
     With a complete proximity snapshot, the second solve minimizes squared
     physical-variable displacement instead of the economic objective.
-    Use a temporary block on the existing master. Persistent interfaces retain
-    the same instance between the two solves; all temporary model changes are
+    Use a temporary block on the existing master and a separate solver. Legacy
+    persistent interfaces rebuild that scratch instance between the two solves
+    to avoid expensive individual deletions. All temporary model changes are
     undone before the ordinary master solver is used again.
     """
     started = time.monotonic()
     data.pop('proposed_snapshot', None)
     descriptor, cache = data['descriptor'], data['cache']
-    diagnostics = dict(status='unavailable', method='qp')
+    timings = {}
+    diagnostics = dict(status='unavailable', method='qp', timings=timings)
     if remaining is not None and remaining <= 0:
         return None, dict(diagnostics, status='time_limit')
     if descriptor.validate_candidate is not None:
@@ -80,6 +82,8 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
     controls.update(sputils.fold_solver_options_layers(options.get('root_solver_options_layers') or (), 0))
     solver.options.update(translate_solver_options(controls, name))
     persistent = sputils.is_persistent(solver)
+    label = 'reference refresh' if proximity is not None else 'warm-up'
+    instance_name = 'reference_refresh' if proximity is not None else 'startup_reference'
     model, objective = descriptor.model, cache.objective
     expression, sense = objective.expr, objective.sense
     original_values = tuple(v.value for v in cache.variables)
@@ -113,23 +117,30 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
                 if 'xpress' in name:
                     value = -max(1, math.ceil(abs(value)))
                 solver.options[key] = value
-        label = 'reference refresh' if proximity is not None else 'warm-up'
         global_toc(f'L-shaped {label}: {phase} starting', True)
+        solve_started = time.monotonic()
         try:
             result = (solver.solve(load_solutions=False) if persistent else
                       solver.solve(model, load_solutions=False))
         except Exception as error:
             raise RuntimeError(f'L-shaped startup reference {phase} failed with root_solver={name!r}; '
                                'continuous convex QP support is required') from error
+        finally:
+            timings[phase + ' solve'] = time.monotonic()-solve_started
         diagnostics['termination'] = str(result.solver.termination_condition) if result is not None else None
-        global_toc(f'L-shaped {label}: {phase} {diagnostics["termination"]}', True)
+        global_toc(f'L-shaped {label}: {phase} {diagnostics["termination"]}; '
+                   f'solver call {timings[phase + " solve"]:.3f}s', True)
         if result is None or not pyo.check_optimal_termination(result) or not_good_enough_results(result):
             diagnostics['status'] = 'solver_failed'
             return False
-        if persistent:
-            solver.load_vars()
-        else:
-            model.solutions.load_from(result)
+        load_started = time.monotonic()
+        try:
+            if persistent:
+                solver.load_vars()
+            else:
+                model.solutions.load_from(result)
+        finally:
+            timings[phase + ' load'] = time.monotonic()-load_started
         return True
 
     try:
@@ -151,9 +162,13 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
         penalty = pyo.quicksum(u*u for u in block.shortfall.values())
         objective.set_value(penalty)
         if persistent:
-            set_instance_retry(model, solver, 'startup_reference')
+            set_instance_retry(model, solver, instance_name)
+        timings['initial_setup'] = time.monotonic()-started
         if not solve('margin QP'):
             return None, diagnostics
+        phase = 'economic LP' if proximity is None else 'proximity QP'
+        global_toc(f'L-shaped {label}: preparing {phase}', True)
+        transition_started = time.monotonic()
         achieved = [float(pyo.value(slack)) for slack in slacks]
         if not all(math.isfinite(value) for value in achieved):
             raise RuntimeError('Nonfinite startup margin')
@@ -162,10 +177,8 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
         # Give the next solve the feasibility-tolerance allowance of the first;
         # never relax original model rows or bounds.
         for slack, value in zip(slacks, achieved):
-            row = block.preserved_margins.add(
+            block.preserved_margins.add(
                 slack/margin_scale >= max(0., min(target, value)-tolerance)/margin_scale)
-            if persistent:
-                solver.add_constraint(row)
         if proximity is None:
             objective.set_value(expression)
             objective.sense = sense
@@ -174,22 +187,27 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
             objective.set_value(pyo.quicksum((v-proximity[v])**2 for v in cache.variables
                                            if not v.fixed and id(v) not in etas))
             objective.sense = pyo.minimize
-        if persistent:
-            solver.set_objective(objective)
-            for row in block.penalty_rows.values():
-                solver.remove_constraint(row)
-            for variable in block.shortfall.values():
-                solver.remove_var(variable)
         # The achieved margins replace the soft rows. Leaving now-costless
         # shortfalls in the second QP introduces unnecessary degeneracy.
         block.del_component(block.penalty_rows)
         block.del_component(block.shortfall)
+        timings['transition_model'] = time.monotonic()-transition_started
+        setup_started = time.monotonic()
+        if persistent:
+            # Legacy persistent plugins have no public batch deletion API;
+            # deleting each row/column can be quadratic in model size. This
+            # solver is disposable and does not own the ordinary master basis.
+            set_instance_retry(model, solver, instance_name)
+        timings['transition_solver'] = time.monotonic()-setup_started
+        global_toc(f'L-shaped {label}: {phase} prepared; '
+                   f'model edits {timings["transition_model"]:.3f}s, '
+                   f'solver setup {timings["transition_solver"]:.3f}s', True)
         # HiGHS' active-set QP initialization can discard tiny hard margins.
         # Prefer its newer IPM for the proximity QP, leaving the soft-margin
         # solve and all explicit user method choices unchanged.
         if proximity is not None and name == 'highs' and solver.version()[:2] >= (1, 15):
             solver.options.setdefault('solver', 'ipm')
-        if not solve('economic LP' if proximity is None else 'proximity QP'):
+        if not solve(phase):
             return None, diagnostics
         if not cache.feasible(tolerance, check_integrality=False):
             diagnostics['status'] = 'infeasible_master'
@@ -201,7 +219,7 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
             max_xbar_displacement=float(np.max(np.abs(np.asarray(values)-xbar), initial=0.)))
         return values, diagnostics
     finally:
-        diagnostics['seconds'] = time.monotonic()-started
+        cleanup_started = time.monotonic()
         objective.set_value(expression)
         objective.sense = sense
         model.del_component(block)
@@ -212,6 +230,8 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
         for variable, value in zip(cache.variables, original_values):
             if not variable.fixed:
                 variable.set_value(value, skip_validation=True)
+        timings['cleanup'] = time.monotonic()-cleanup_started
+        diagnostics['seconds'] = time.monotonic()-started
 
 
 

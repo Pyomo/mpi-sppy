@@ -1,6 +1,7 @@
 """QP startup margins, economic proposals, cut banking and certification."""
 
 import unittest
+from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -18,6 +19,7 @@ from mpisppy.utils.lshaped.stabilization import (
     SynchronousStabilizer,
     validate_stabilization_options,
 )
+from mpisppy.utils.sputils import translate_solver_options
 
 
 def master_data():
@@ -34,6 +36,75 @@ def master_data():
 
 
 class TestInteriorReference(unittest.TestCase):
+    def test_persistent_phase_transition_avoids_individual_native_edits(self):
+        for name in ('xpress_persistent', 'gurobi_persistent', 'cplex_persistent'):
+            for refresh in (False, True):
+                solver = pyo.SolverFactory(name)
+                if not solver.available(exception_flag=False):
+                    continue
+                with self.subTest(solver=name, refresh=refresh), ExitStack() as stack:
+                    data = master_data()
+                    model = data['descriptor'].model
+                    near = pyo.ComponentMap(((model.x[0], 0.), (model.x[1], 1.),
+                                             (model.aux, 0.), (model.eta, 3.)))
+                    expression = model.obj.expr
+                    stack.enter_context(patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory',
+                                              return_value=solver))
+                    rebuild = stack.enter_context(patch.object(solver, 'set_instance',
+                                                               wraps=solver.set_instance))
+                    # Legacy persistent plugins can do quadratic work deleting
+                    # rows/columns individually. Re-export the scratch model.
+                    for method in ('add_constraint', 'remove_constraint', 'remove_var'):
+                        stack.enter_context(patch.object(solver, method,
+                            side_effect=AssertionError('individual native edit: '+method)))
+                    point, info = propose_reference(data, (0., 1.), dict(
+                        root_solver=name, root_solver_options={'threads': 1},
+                        stabilization_target_distance=.1, feasibility_tolerance=1e-7),
+                        proximity=near if refresh else None)
+                    self.assertEqual(info['status'], 'master_feasible')
+                    self.assertEqual(rebuild.call_count, 2)
+                    for key, value in translate_solver_options({'threads': 1}, name).items():
+                        self.assertEqual(solver.options[key], value)
+                    self.assertAlmostEqual(point[0], .1, places=5)
+                    self.assertAlmostEqual(point[1], .9, places=5)
+                    self.assertAlmostEqual(data['proposed_snapshot'][model.aux], .2, places=5)
+                    self.assertIs(model.obj.expr, expression)
+                    self.assertTrue(model.x[0].is_binary())
+                    self.assertIsNone(model.x[0].value)
+                    self.assertFalse(hasattr(model, '_lshaped_margin_search'))
+
+    def test_persistent_rebuild_failure_restores_original_master(self):
+        solver = pyo.SolverFactory('xpress_persistent')
+        if not solver.available(exception_flag=False):
+            self.skipTest('requires xpress_persistent')
+        data = master_data()
+        model = data['descriptor'].model
+        before = pyo.ComponentMap(((model.x[0], 0.), (model.x[1], 1.),
+                                   (model.aux, 0.), (model.eta, 3.)))
+        for variable, value in before.items():
+            variable.set_value(value)
+        expression = model.obj.expr
+        rows = tuple(model.component_data_objects(pyo.Constraint))
+
+        def setup(instance, plugin, label):
+            if not hasattr(instance._lshaped_margin_search, 'shortfall'):
+                raise RuntimeError('second export failed')
+            plugin.set_instance(instance)
+
+        with patch('mpisppy.utils.lshaped.interior.pyo.SolverFactory', return_value=solver), \
+             patch('mpisppy.utils.lshaped.interior.set_instance_retry', side_effect=setup):
+            with self.assertRaisesRegex(RuntimeError, 'second export failed'):
+                propose_reference(data, (0., 1.), dict(root_solver='xpress_persistent',
+                    root_solver_options={'threads': 1}), proximity=before)
+        self.assertIs(model.obj.expr, expression)
+        self.assertEqual(tuple(model.component_data_objects(pyo.Constraint)), rows)
+        self.assertEqual(tuple(model.component_data_objects(pyo.Var)), tuple(before))
+        self.assertEqual([v.value for v in before], list(before.values()))
+        self.assertTrue(model.x[0].is_binary())
+        self.assertTrue(model.x[1].is_binary())
+        self.assertFalse(hasattr(model, '_lshaped_margin_search'))
+        self.assertNotIn('proposed_snapshot', data)
+
     def test_defaults_and_disabled_stabilization(self):
         options = {}
         validate_stabilization_options(options)
