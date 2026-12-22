@@ -124,7 +124,7 @@ LSHAPED_OPTIONS = (
     ("stabilization_initial_reference_time_limit", "Seconds for main-loop reference warm-up; none uses only the overall limit, zero skips", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_initial_reference_time_limit"]),
     ("stabilization_initial_reference_weight", "Retained reference fraction: zero uses ordinary averaging (default), one holds it until refresh", float, LSHAPED_DEFAULTS["stabilization_initial_reference_weight"]),
     ("stabilization_refresh_window", "Main-round gap progress window before reference margin repair; zero disables", pyofig.NonNegativeInt, LSHAPED_DEFAULTS["stabilization_refresh_window"]),
-    ("stabilization_refresh_gap_fraction", "Minimum fraction of remaining certified gap closed per refresh window (default 0.01)", _finite_nonnegative_float, LSHAPED_DEFAULTS["stabilization_refresh_gap_fraction"]),
+    ("stabilization_refresh_gap_fraction", "Minimum fraction of remaining certified gap closed per refresh window (default 0.1)", _finite_nonnegative_float, LSHAPED_DEFAULTS["stabilization_refresh_gap_fraction"]),
     ("stabilization_refresh_max_rounds", "Maximum recourse certification rounds per reference refresh (default 3)", pyofig.PositiveInt, LSHAPED_DEFAULTS["stabilization_refresh_max_rounds"]),
     ("stabilization_average_half_life", "Feasible-average weight half-life in main iterations (default 2); none keeps cumulative averaging", _optional_nonnegative_float, LSHAPED_DEFAULTS["stabilization_average_half_life"]),
     ("stabilization_adaptive_alpha", "Adapt the trial weight across existing separation rounds (default on)", bool, LSHAPED_DEFAULTS["stabilization_adaptive_alpha"]),

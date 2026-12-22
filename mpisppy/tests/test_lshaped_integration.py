@@ -216,7 +216,7 @@ class TestLShapedConfiguration(unittest.TestCase):
                         stabilization_reference='feasible_average', stabilization_average_half_life=2.,
                         stabilization_initial_reference='qp', stabilization_initial_reference_weight=0.,
                         stabilization_target_distance=1e-5,
-                        stabilization_refresh_window=5, stabilization_refresh_gap_fraction=.01,
+                        stabilization_refresh_window=5, stabilization_refresh_gap_fraction=.1,
                         stabilization_refresh_max_rounds=3,
                         rel_gap=1e-4, abs_gap=1e-6, cut_anchor_rel_tol=1e-8,
                         cut_cleanup_abs_tol=1e-12, cut_cleanup_max_loss=1e-9)

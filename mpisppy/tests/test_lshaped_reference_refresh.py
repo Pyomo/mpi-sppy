@@ -40,8 +40,8 @@ class TestReferenceRefresh(unittest.TestCase):
                 with self.subTest(minimizing=minimizing, kind=kind):
                     refresh = self.trigger(minimizing)
                     for i in range(3):
-                        self.record(refresh, i, lower=100.+i if kind == 'outer' else 100.,
-                            upper=200.-i if kind == 'inner' else 100.001 if kind == 'small_gap' else 200.)
+                        self.record(refresh, i, lower=100.+10*i if kind == 'outer' else 100.,
+                            upper=200.-10*i if kind == 'inner' else 100.001 if kind == 'small_gap' else 200.)
                     self.assertEqual(refresh.ready(), kind in ('flat', 'small_gap'))
 
     def test_bank_advisory_incumbent_improvement_before_starting_refresh(self):
@@ -49,7 +49,7 @@ class TestReferenceRefresh(unittest.TestCase):
         for i in range(3):
             self.record(refresh, i)
         self.assertTrue(refresh.ready())
-        self.record(refresh, 4, upper=198., phase='incumbent', source='master_evaluation')
+        self.record(refresh, 4, upper=180., phase='incumbent', source='master_evaluation')
         self.assertFalse(refresh.ready())
         self.assertEqual(len(refresh.history), 3)
 

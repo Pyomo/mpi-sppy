@@ -41,7 +41,7 @@ DEFAULTS = {
     'stabilization_initial_reference_weight': 0.,
     'stabilization_target_distance': 1e-5,
     'stabilization_refresh_window': 5,
-    'stabilization_refresh_gap_fraction': .01,
+    'stabilization_refresh_gap_fraction': .1,
     'stabilization_refresh_max_rounds': 3,
     'stabilization_initial_reference_time_limit': None,
     'stabilization_average_half_life': 2.,

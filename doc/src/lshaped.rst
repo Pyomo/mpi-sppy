@@ -436,7 +436,7 @@ effective reference. ``--lshaped-stabilization-refresh-window`` defaults to five
 regular main-round intervals; zero disables refresh. If the starting certified
 absolute gap is ``G0`` and the current gap is ``G1``, progress is weak when
 ``G0 - G1 <= stabilization_progress_abs_tol + stabilization_refresh_gap_fraction * G0``.
-``--lshaped-stabilization-refresh-gap-fraction`` defaults to ``0.01``. Both bound
+``--lshaped-stabilization-refresh-gap-fraction`` defaults to ``0.1`` (10%). Both bound
 and incumbent improvements count, including an incumbent found by an advisory
 evaluation before a scheduled refresh starts. Before a finite gap exists, the
 existing absolute/relative bound-progress tolerances apply. The first incumbent
