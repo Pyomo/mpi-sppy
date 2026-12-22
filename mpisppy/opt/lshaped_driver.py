@@ -686,7 +686,8 @@ def master_driver(master):
             stabilization.accept_evaluation(candidate, statuses, iteration=decision['result']['iterations'])
         stabilization.accept_average(getattr(master, 'stabilization_average', None))
         if refreshed is not None:
-            stabilization.install_refreshed_reference(refreshed)
+            stabilization.install_refreshed_reference(refreshed,
+                average_count=decision.get('stabilization_average_count', 0))
         refresh.observe(candidate, decision['result'])
         if proposal is not None or background:
             failures = [s["status"] for s in statuses if s["status"] != "optimal"]
@@ -1251,6 +1252,10 @@ def hub_driver(hub):
             decisions[i] = dict(kind='stop' if coordinator.termination else 'continue',
                 result=coordinator.as_dict(include_first_stage=bool(coordinator.termination)),
                 switch_to_mip=coordinator.switch_to_mip if not i else False)
+            if candidate.phase == 'reference_refresh' and average is not None:
+                # The reference bulk channel may still carry older means.
+                # Couple this watermark to certification, not message arrival.
+                decisions[i]['stabilization_average_count'] = average.count
             if not i and coordinator.retry_master_gap:
                 decisions[i]['tighten_master_gap'] = True
             if alpha_feedback is not None:

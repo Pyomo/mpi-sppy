@@ -283,9 +283,14 @@ class TestReferenceRefreshMPI(unittest.TestCase):
             attach_root_node(model, sign*stage, [model.x, model.z])
             return model
 
-        published = []
+        published, installed_counts = [], []
         publish = LShapedMasterSpoke.publish_candidate
         solve = LShapedNeighborhoodModel.solve_neighborhood
+        install = SynchronousStabilizer.install_refreshed_reference
+        def installing(stabilization, snapshot, *, average_count=0):
+            self.assertGreater(average_count, 0)
+            installed_counts.append(average_count)
+            return install(stabilization, snapshot, average_count=average_count)
         def publishing(master, candidate):
             published.append(candidate)
             return publish(master, candidate)
@@ -302,6 +307,7 @@ class TestReferenceRefreshMPI(unittest.TestCase):
         for mip, maximizing in ((False, False), (True, True)):
             with self.subTest(mip=mip, maximizing=maximizing):
                 published.clear()
+                installed_counts.clear()
                 options = dict(root_solver='highs', sp_solver='highs', neighborhood_master=True,
                     max_iter=60, abs_gap=1e-7, rel_gap=0., lp_max_iter=0 if mip else 100,
                     lp_recourse_rel_tol=None, cut_group_max_count=1,
@@ -312,6 +318,7 @@ class TestReferenceRefreshMPI(unittest.TestCase):
                     display_progress=False, display_timing=False)
                 with patch.object(LShapedMasterSpoke, 'publish_candidate', publishing), \
                      patch.object(LShapedNeighborhoodModel, 'solve_neighborhood', neighborhood), \
+                     patch.object(SynchronousStabilizer, 'install_refreshed_reference', installing), \
                      patch.object(ReferenceRefresh, 'ready', first_opportunity):
                     result = solve_lshaped(('a', 'b'), scenario, options,
                         scenario_creator_kwargs=dict(maximizing=maximizing))
@@ -327,3 +334,4 @@ class TestReferenceRefreshMPI(unittest.TestCase):
                         self.assertEqual(candidate.phase, 'reference_refresh')
                     info = result.local_diagnostics['reference_refresh']
                     self.assertGreater(info['accepted'], 0, info)
+                    self.assertEqual(len(installed_counts), info['accepted'])

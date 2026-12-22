@@ -580,8 +580,15 @@ class SynchronousStabilizer:
                          else (1-weight)*reference + weight*self._retained_startup_reference)
         return None if reference is None else reference.copy()
 
-    def install_refreshed_reference(self, snapshot):
-        """Install a recourse-certified complete snapshot, never an incumbent."""
+    def install_refreshed_reference(self, snapshot, *, average_count=0):
+        """Install a recourse-certified complete snapshot, never an incumbent.
+
+        The reply carries the hub's sample count at certification. Average
+        messages travel independently and can arrive later; only an average
+        containing a subsequent distinct certified policy may replace this
+        pushed point. Preserve a higher count if a newer mean already arrived.
+        """
+        self._average_count = max(self._average_count, average_count)
         self.reference = np.asarray([snapshot[v] for v in self.variables], dtype='d')
         if self._retained_startup_reference is not None:
             self._retained_startup_reference = self.reference.copy()

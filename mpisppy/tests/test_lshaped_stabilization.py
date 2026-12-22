@@ -40,6 +40,52 @@ def master():
 
 
 class TestSynchronousStabilization(unittest.TestCase):
+    def test_refreshed_reference_rejects_averages_through_certification(self):
+        def plain():
+            model = pyo.ConcreteModel()
+            model.x = pyo.Var(bounds=(0., 2.))
+            model.obj = pyo.Objective(expr=model.x)
+            return MasterModel(model, {'ROOT:0': model.x})
+
+        for received_before_reply in (False, True):
+            with self.subTest(received_before_reply=received_before_reply):
+                owner = LShapedMasterModel(('a',), context(('a',), n=1, groups=()),
+                    'refresh-watermark', master_creator=plain, mpicomm=MPI.COMM_SELF,
+                    options=dict(root_solver='highs', synchronous_stabilization=True,
+                        stabilization_reference='feasible_average', stabilization_alpha=.2,
+                        stabilization_adaptive_alpha=False))
+                owner.initialize_master()
+                s = SynchronousStabilizer(owner)
+                self.assertFalse(s._local_average_only)
+                model = owner.descriptor.model
+                hub = FeasiblePointAverage()
+                hub.add((0.,), (8.,), 'master', iteration=1)
+                previous = hub.snapshot()
+                s.accept_average(previous)
+                # Certification adds the pushed point to a mean that still
+                # contains older points. That mean is not the pushed reference.
+                hub.add((1.5,), (3.,), 'reference_refresh', iteration=2)
+                delayed = hub.snapshot()
+                if received_before_reply:
+                    s.accept_average(delayed)
+                snapshot = pyo.ComponentMap(((model.x, 1.5), (model.eta['a'], 3.)))
+                s.install_refreshed_reference(snapshot, average_count=hub.count)
+                for message in (previous, delayed, delayed):
+                    s.accept_average(message)
+                    self.assertEqual(s.reference[s._x_positions[0]], 1.5)
+                    self.assertEqual(s.reference[s._eta_positions[0]], 3.)
+                model.x.set_value(0.)
+                model.eta['a'].set_value(0.)
+                self.assertTrue(s.apply(MasterOutcome('optimal', 0., True)))
+                self.assertAlmostEqual(model.x.value, 1.2)
+                self.assertAlmostEqual(model.eta['a'].value, 2.4)
+                # A later distinct certified point resumes ordinary averaging.
+                hub.add((1.,), (4.,), 'rens', iteration=2)
+                s.accept_average(hub.snapshot())
+                self.assertAlmostEqual(s.reference[s._x_positions[0]], 2.5/3)
+                self.assertAlmostEqual(s.reference[s._eta_positions[0]], 5.)
+                self.assertEqual(s.stats['anchor_kind'], 'feasible_average')
+
     def test_decay_uses_iteration_age_not_evaluation_count(self):
         average = FeasiblePointAverage(half_life=10.)
         samples = [(0, (0., 2.), (8.,)), (10, (2., 0.), (4.,)),
