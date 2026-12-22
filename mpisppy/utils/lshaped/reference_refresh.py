@@ -41,14 +41,30 @@ class ReferenceRefresh:
     def observe(self, candidate, result):
         sign = 1 if self.owner.is_minimizing else -1
         lower, upper = result.get('outer_bound'), result.get('inner_bound')
-        self.latest = (None if lower is None else sign*lower,
-                       None if upper is None else sign*upper)
+        self._bank_bounds(None if lower is None else sign*lower,
+                          None if upper is None else sign*upper)
         if candidate.phase not in ('lp', 'mip') or candidate.source not in ('master', 'stabilized_master'):
             return
         if self.phase != candidate.phase:
             self.history.clear()
             self.phase = candidate.phase
         self.history.append(self.latest)
+
+    def _bank_bounds(self, lower=None, upper=None):
+        """Retain certified improvements despite independent message delivery."""
+        old_lower, old_upper = self.latest or (None, None)
+        self.latest = (
+            old_lower if lower is None else lower if old_lower is None else max(old_lower, lower),
+            old_upper if upper is None else upper if old_upper is None else min(old_upper, upper))
+
+    def observe_incumbent(self, incumbent):
+        """Bank a hub-certified reference without advancing the round window.
+
+        Candidate costs and certified eta values already use internal
+        minimization sense, unlike the public bounds in result messages.
+        """
+        if incumbent is not None:
+            self._bank_bounds(upper=incumbent.master_cost + sum(incumbent.eta_values))
 
     def ready(self):
         if (not self.window or self.active or len(self.history) != self.window+1

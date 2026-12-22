@@ -517,6 +517,7 @@ def master_driver(master):
             continue
         if getattr(master, 'reference', None) is not None:
             stabilization.accept_reference(master.reference[1])
+            refresh.observe_incumbent(master.reference[1])
         average = getattr(master, 'stabilization_average', None)
         if average is not None:
             stabilization.accept_average(average)

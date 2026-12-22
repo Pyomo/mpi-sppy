@@ -9,7 +9,7 @@ import numpy as np
 import pyomo.environ as pyo
 
 from mpisppy import MPI
-from mpisppy.opt.lshaped_driver import Coordinator
+from mpisppy.opt.lshaped_driver import Coordinator, master_driver
 from mpisppy.opt.lshaped_models import LShapedMasterModel
 from mpisppy.tests.test_lshaped_interior import master_data
 from mpisppy.utils.lshaped.data import CutRecord
@@ -52,6 +52,61 @@ class TestReferenceRefresh(unittest.TestCase):
         self.record(refresh, 4, upper=198., phase='incumbent', source='master_evaluation')
         self.assertFalse(refresh.ready())
         self.assertEqual(len(refresh.history), 3)
+
+    def test_driver_banks_delivered_incumbent_before_refresh_trigger(self):
+        class TriggerChecked(Exception):
+            pass
+
+        for minimizing in (True, False):
+            with self.subTest(minimizing=minimizing):
+                refresh = self.trigger(minimizing)
+                for i in range(3):
+                    self.record(refresh, i)
+                self.assertTrue(refresh.ready())
+                owner = refresh.owner
+                owner.options['lp_max_iter'] = 0
+                owner.initialize_master = lambda: None
+                owner.prepare_solver = lambda: SimpleNamespace()
+                stabilization = refresh.stabilization
+                stabilization.initialize = lambda: None
+                stabilization.accept_reference = lambda incumbent: None
+                stabilization.accept_average = lambda average: None
+                # Candidate costs use internal minimization sense, including
+                # when the public problem maximizes. This closes 90% of the gap.
+                incumbent = MasterCandidate(9, (0.,), (10.,), master_cost=100.,
+                                            phase='incumbent', source='rens')
+                channel = SimpleNamespace(opt=owner, reference=(None, incumbent),
+                    progress=lambda: None, take_controls=lambda: [])
+
+                def check_trigger():
+                    self.assertFalse(refresh.ready())
+                    self.assertEqual(refresh.latest, (100., 110.))
+                    self.assertEqual(len(refresh.history), 3)
+                    raise TriggerChecked
+
+                with patch('mpisppy.opt.lshaped_driver.SynchronousStabilizer', return_value=stabilization), \
+                     patch('mpisppy.utils.lshaped.reference_refresh.ReferenceRefresh', return_value=refresh), \
+                     patch.object(refresh, 'begin', side_effect=check_trigger):
+                    with self.assertRaises(TriggerChecked):
+                        master_driver(channel)
+
+    def test_delivered_incumbent_survives_older_results_and_banks_first_incumbent(self):
+        for minimizing in (True, False):
+            with self.subTest(minimizing=minimizing):
+                refresh = self.trigger(minimizing)
+                for i in range(3):
+                    self.record(refresh, i, upper=None)
+                refresh.observe_incumbent(MasterCandidate(9, (0.,), (10.,), master_cost=100.))
+                # A result from the independent reply channel can predate the
+                # incumbent message. It must not erase that certified progress.
+                self.record(refresh, 4, lower=99., upper=None, phase='incumbent')
+                self.assertEqual(refresh.latest, (100., 110.))
+                self.assertFalse(refresh.ready())
+                self.assertEqual(list(refresh.history), [(100., 110.)])
+                refresh.observe_incumbent(None)
+                refresh.observe_incumbent(MasterCandidate(8, (0.,), (50.,), master_cost=100.))
+                self.record(refresh, 5, lower=99., upper=200., phase='incumbent')
+                self.assertEqual(refresh.latest, (100., 110.))
 
     def test_no_incumbent_uses_bound_progress_and_first_incumbent_restarts_window(self):
         refresh = self.trigger()
