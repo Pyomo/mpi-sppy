@@ -198,6 +198,48 @@ class TestNeighborhood(unittest.TestCase):
                 else:
                     self.assertEqual(state.solver.options['time_limit'], limit)
 
+    def test_heuristic_gap_ratio_controls_solver_independently_of_main_ratio(self):
+        ctx = context()
+        for ratio in (None, .25, 0.):
+            with self.subTest(ratio=ratio):
+                options = dict(root_solver='highs', neighborhood_strategy='rotation',
+                               master_mipgap_ratio=0., neighborhood_mipgap=.05)
+                if ratio is not None:
+                    options['heuristic_mipgap_ratio'] = ratio
+                owner = LShapedNeighborhoodModel(ctx.scenario_names, ctx, 'test',
+                    master_creator=explicit, options=options, mpicomm=MPI.COMM_SELF)
+                owner.initialize_master()
+                owner._certified_result = dict(inner_bound=100.4, outer_bound=100.)
+                candidate = owner.solve_neighborhood(MasterCandidate(2, (1.5,), (0., 0.)), None, 1)
+                self.assertIsNotNone(candidate)
+                controls = owner.prepare_solver().solver.options
+                if ratio == 0.:
+                    self.assertEqual(controls['mip_rel_gap'], .05)
+                    self.assertNotIn('neighborhood_mip_gaps', owner.lshaped_diagnostics)
+                else:
+                    self.assertEqual(controls['mip_rel_gap'], 0.)
+                    self.assertAlmostEqual(controls['mip_abs_gap'], .4*(.5 if ratio is None else ratio))
+
+    def test_heuristic_gap_ratio_cli_and_early_validation(self):
+        from mpisppy.tests.test_lshaped_integration import configuration
+        from mpisppy.utils.cfg_vanilla import lshaped_runtime_options
+        from mpisppy.utils.lshaped.prepare import _prepare_lshaped_cylinders, lshaped_cylinders
+        for flags, expected in (([], .5), (['--lshaped-heuristic-mipgap-ratio', '.25'], .25),
+                                (['--lshaped-heuristic-mipgap-ratio', '0'], 0.)):
+            with self.subTest(flags=flags):
+                cfg = configuration()
+                cfg.import_argparse(cfg.create_parser('heuristic-gap').parse_args(flags))
+                self.assertEqual(lshaped_runtime_options(cfg)['heuristic_mipgap_ratio'], expected)
+        for invalid in (-.1, 1., float('inf'), float('nan')):
+            for override in (False, True):
+                with self.subTest(invalid=invalid, override=override):
+                    hub, spokes = lshaped_cylinders(('low', 'high'), scenario,
+                        dict(root_solver='highs', sp_solver='highs', neighborhood_master=True))
+                    target = spokes[1] if override else hub
+                    target['opt_kwargs']['options']['heuristic_mipgap_ratio'] = invalid
+                    with self.assertRaisesRegex(ValueError, 'heuristic_mipgap_ratio must be finite'):
+                        _prepare_lshaped_cylinders(hub, spokes, MPI.COMM_SELF)
+
     def test_expired_deadline_skips_solve_and_restores_bounds(self):
         ctx = context()
         owner = LShapedNeighborhoodModel(ctx.scenario_names, ctx, 'test', master_creator=explicit,

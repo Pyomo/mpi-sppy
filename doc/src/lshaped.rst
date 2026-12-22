@@ -743,9 +743,13 @@ and ``--lshaped-neighborhood-solver-options-file``. Its initial relative gap cei
 ``--lshaped-neighborhood-mipgap`` (default .05), rather than neighborhood
 ``-iter0-mipgap`` / ``-iterk-mipgap`` flags. Once certified global bounds are
 available, the heuristic automatically tightens its absolute MIP tolerance to
-at most half the current global absolute gap, capped by its configured initial
-accuracy. As for the main master, the runtime gap override takes precedence
-over native gap controls. ``--lshaped-neighborhood-time-limit`` is unset by default. Xpress
+at most ``heuristic_mipgap_ratio`` times the current global absolute gap, capped
+by its configured initial accuracy. ``--lshaped-heuristic-mipgap-ratio`` defaults
+to ``0.5`` and accepts finite values in ``[0, 1)``; zero disables automatic
+tightening and retains the configured neighborhood gap. This ratio is independent
+of ``--lshaped-master-mipgap-ratio``. As for the main master, the runtime gap
+override takes precedence over native gap controls.
+``--lshaped-neighborhood-time-limit`` is unset by default. Xpress
 neighborhoods default to ``keepbasis=0``; explicit solver options override it.
 The first elastic feasibility solve disables basis reuse for Xpress/CPLEX only
 when no explicit ``keepbasis``/``advance`` option is set. Explicit settings,
@@ -843,8 +847,9 @@ W tracking/slamming, PH convergers, xhat feasibility cuts, and adaptive
 ``--starting-mipgap``) are rejected early. The new L-shaped driver also rejects
 ``--mipgaps-json``: scenario evaluators solve LPs, and the masters have their own
 gap controls. Use ``--lshaped-master-mipgap-ratio`` and
-``--lshaped-neighborhood-mipgap`` to control MIP solve effort. Application
-per-solve extensions and solver-option layers remain supported. Extensions
+``--lshaped-heuristic-mipgap-ratio`` / ``--lshaped-neighborhood-mipgap`` to control
+MIP solve effort. Application per-solve extensions and solver-option layers
+remain supported. Extensions
 with embedded scenarios are currently rejected.
 
 An extension can inspect ``subproblem._mpisppy_data.lshaped_phase``

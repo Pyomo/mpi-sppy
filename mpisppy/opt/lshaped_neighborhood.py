@@ -26,6 +26,7 @@ from mpisppy.opt.lshaped_models import LShapedMasterBase
 from mpisppy.utils.lshaped.defaults import (
     DEFAULTS,
     neighborhood_master_count,
+    resolve_heuristic_mipgap_ratio,
     validate_rens_widening_options,
 )
 from mpisppy.utils.lshaped.neighborhood import neighborhood_signature, rens_bounds
@@ -41,6 +42,7 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
 
     def initialize_master(self):
         validate_rens_widening_options(self.options)
+        self.options['heuristic_mipgap_ratio'] = resolve_heuristic_mipgap_ratio(self.options)
         descriptor = super().initialize_master()
         self._policy = tuple(descriptor.first_stage_variables.values())
         self._integer_indices = tuple(i for i, v in enumerate(self._policy)
@@ -427,7 +429,8 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
             if time.monotonic() >= self.options.get('_solve_deadline', math.inf):
                 return None
             state.iteration += 1
-            tighten_mip_gap(self, getattr(self, '_certified_result', None), ratio=.5,
+            tighten_mip_gap(self, getattr(self, '_certified_result', None),
+                ratio=self.options['heuristic_mipgap_ratio'],
                 relative_cap=self.options.get('neighborhood_mipgap', .05),
                 diagnostic_prefix='neighborhood')
             stats = self.lshaped_diagnostics['neighborhood']

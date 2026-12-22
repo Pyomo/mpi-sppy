@@ -31,6 +31,7 @@ from mpisppy.utils.lshaped.defaults import (
     DEFAULTS,
     neighborhood_master_count,
     rens_feedback_enabled,
+    resolve_heuristic_mipgap_ratio,
     resolve_lp_recourse_rel_tol,
     validate_rens_widening_options,
 )
@@ -322,6 +323,7 @@ def _prepare_lshaped_cylinders(hub, spokes, comm):
         if neighborhood_master_count(options) != count:
             raise ValueError('Set neighborhood_master_count on the hub factory')
         validate_rens_widening_options(options)
+        options['heuristic_mipgap_ratio'] = resolve_heuristic_mipgap_ratio(options)
         if options.get('neighborhood_rens_widening', False) and not enabled:
             raise ValueError('RENS widening requires neighborhood_master=True')
         feedback_enabled = False
@@ -333,6 +335,7 @@ def _prepare_lshaped_cylinders(hub, spokes, comm):
                 raise ValueError('The neighborhood master cannot change the master count')
             combined = dict(options, **auxiliary)
             validate_rens_widening_options(combined)
+            resolve_heuristic_mipgap_ratio(combined)
             feedback_enabled |= rens_feedback_enabled(combined)
         # Per-spoke options may enable feedback on only one auxiliary. Resolve
         # collectively before scenario construction; no model validation scan.

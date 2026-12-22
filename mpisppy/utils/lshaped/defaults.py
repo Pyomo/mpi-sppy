@@ -48,12 +48,21 @@ DEFAULTS = {
     'neighborhood_strategy': 'rens_then_rins',
     'neighborhood_lp_restart': 'new_reference',
     'neighborhood_master_count': 1,
+    'heuristic_mipgap_ratio': .5,
     'neighborhood_rens_widening': False,
     'neighborhood_rens_group_policy': 'feedback',
     'neighborhood_rens_band_rel': .001,
     'neighborhood_rens_band_abs': 1e-6,
     'neighborhood_rens_tilt': .25,
 }
+
+
+def resolve_heuristic_mipgap_ratio(options):
+    """Validate shared or per-spoke gap controls before constructing models."""
+    ratio = float(options.get('heuristic_mipgap_ratio', DEFAULTS['heuristic_mipgap_ratio']))
+    if not math.isfinite(ratio) or not 0 <= ratio < 1:
+        raise ValueError('heuristic_mipgap_ratio must be finite and in [0, 1)')
+    return ratio
 
 
 def validate_rens_widening_options(options):
