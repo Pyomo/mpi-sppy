@@ -32,7 +32,6 @@ import mpisppy.utils.config as config
 from mpisppy.generic.parsing import add_driver_args
 from mpisppy.phbase import PHBase
 from mpisppy.tests.utils import REPO_ROOT, aphfw_test_solver, subprocess_env
-from mpisppy.utils import sputils
 
 SOLVER = aphfw_test_solver()
 DRIVER = os.path.join(REPO_ROOT, "mpisppy", "tests",
@@ -75,11 +74,8 @@ class FilesTestCase(unittest.TestCase):
 
     def ef_optimum(self, model, extra=()):
         where, args = model
-        # not --EF-mipgap, which does not reach HiGHS
-        gap = sputils.translate_solver_options({"mipgap": 1e-6}, SOLVER)
         out = cylinders(args + list(extra) + [
-            "--EF", "--EF-solver-name", SOLVER, "--EF-solver-options",
-            " ".join(f"{name}={value}" for name, value in gap.items())], where)
+            "--EF", "--EF-solver-name", SOLVER, "--EF-mipgap", "1e-6"], where)
         return float(re.search(r"EF objective: (\S+)", out).group(1))
 
 
