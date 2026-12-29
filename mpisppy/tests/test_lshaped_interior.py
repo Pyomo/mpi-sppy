@@ -109,7 +109,7 @@ class TestInteriorReference(unittest.TestCase):
         options = {}
         validate_stabilization_options(options)
         self.assertEqual(options['stabilization_initial_reference'], 'qp')
-        self.assertEqual(options['stabilization_target_distance'], 1e-5)
+        self.assertEqual(options['stabilization_target_distance'], 1e-4)
         self.assertEqual(options['stabilization_initial_reference_weight'], 0.)
         for options, embedded in (({'synchronous_stabilization': False}, ()), ({}, ('s',))):
             validate_stabilization_options(options, embedded)

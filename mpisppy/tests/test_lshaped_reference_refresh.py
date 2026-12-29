@@ -210,7 +210,7 @@ class TestReferenceRefresh(unittest.TestCase):
         np.testing.assert_equal(stabilization.reference, before)
         self.assertTrue(self.start(refresh, offset=10))
 
-    def test_default_small_margin_is_repaired_by_proximity_qp(self):
+    def test_small_margin_is_repaired_by_proximity_qp(self):
         owner, stabilization, refresh = self.owner(stabilization_target_distance=1e-5)
         self.assertTrue(self.start(refresh))
         candidate = refresh.propose(2)

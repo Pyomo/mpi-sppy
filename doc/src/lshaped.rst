@@ -346,7 +346,7 @@ bound improvement and recovery count.
 
 The default separation reference is a **moving, recourse-certified average**,
 seeded by ``--lshaped-stabilization-initial-reference qp``, with
-``--lshaped-stabilization-target-distance 1e-5`` and
+``--lshaped-stabilization-target-distance 1e-4`` and
 ``--lshaped-stabilization-initial-reference-weight 0``.
 
 Startup first solves each scenario's full wait-and-see LP relaxation. It then
