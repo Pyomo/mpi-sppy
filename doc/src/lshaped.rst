@@ -26,7 +26,7 @@ but solver availability, licensing and performance remain environment-dependent.
 
 The default startup reference search requires the selected master solver
 (``root_solver``) to support continuous convex QPs. It uses that solver for
-margin and xbar-proximity QPs followed by a continuous economic LP; no Ipopt
+margin and xbar-proximity QPs; an additional economic LP is optional. No Ipopt
 executable or fallback solver is used. Unsupported interfaces report an error. Set
 ``--lshaped-stabilization-initial-reference none`` to skip reference search.
 
@@ -355,7 +355,7 @@ scenario's own wait-and-see solution, and resolves for fixing-row duals. Both
 the original wait-and-see bound cuts and these supporting cuts are retained.
 Persistent scenario solvers are reused. These distinct local policies are not
 a certified common reference or incumbent. Their probability-weighted mean,
-xbar, is retained as a starting guess; it is not evaluated by default.
+xbar, becomes the target for centering.
 
 After the wheel starts, reference search runs as the main loop's ``warmup``
 phase. Each evaluated proposal counts as one main iteration and uses the normal
@@ -378,16 +378,25 @@ statuses, cut counts and recourse times even with ``display_progress`` and
 #. Evaluate this centered xbar in every recourse problem. Install its fresh
    optimality cuts (even if not violated) and selected feasibility cuts. If
    infeasible, rebuild the margins with the new cuts and repeat centering.
-#. With the centered-point cuts installed, minimize the ordinary economic
-   objective as an LP under the same preserved margins. The original constraints
-   and bounds remain in force. The margin QP is not repeated for this transition.
-#. Evaluate the economic point to certify the final warm-up reference, retaining
-   its cuts as before. If infeasible, rebuild margins with the new feasibility
-   cuts and retry the margin-QP/economic-LP search.
+#. Once certified, install the centered point, its complete master snapshot,
+   and evaluated recourse costs as the initial reference and end warm-up.
+
+For comparison, ``--lshaped-stabilization-initial-reference-economic-lp``
+(Python option ``stabilization_initial_reference_economic_lp=True``) retains
+the additional economic search. It defaults to false and applies only to
+``qp`` initialization. With it enabled, the centered point supplies cuts first;
+then the ordinary economic objective is minimized as an LP under the same
+preserved margins. Original constraints and bounds remain in force, and the
+margin QP is not repeated for this transition. The economic point is evaluated
+and certified as the final reference. If infeasible, its feasibility cuts are
+installed and the margin-QP/economic-LP search repeats.
 
 The centered evaluation uses source ``startup_centered_xbar``; the economic
-evaluation uses ``startup_reference``. The centered point supplies cuts only;
-it does not seed the moving reference average or enable heuristic search.
+evaluation uses ``startup_reference``. By default, the certified centered point
+seeds the moving reference average and satisfies the reference prerequisite for
+heuristic search. With the economic option enabled, those actions wait for the
+economic point's certification. Neither warm-up point is sent as a RENS/RINS
+neighborhood reference.
 Original model domains and objectives are restored between all proposals.
 
 These master solves use ``root_solver`` and its configured options, including
@@ -397,7 +406,7 @@ default to its interior-point method: its active-set initializer can discard
 tiny hard margins. An explicitly configured method takes precedence.
 Temporary margin rows, auxiliary variables, integer
 relaxations and objective changes are removed after each proposal. The
-restricted economic LP's objective is **not a global bound**. Reference search
+optional restricted economic LP's objective is **not a global bound**. Reference search
 leaves the wait-and-see bound unchanged. This procedure seeks an interior
 reference; it does not guarantee a relative-interior point of projected recourse.
 
@@ -894,9 +903,9 @@ the source of the point, use the immutable context installed before
   ``startup_reference``.
   Later common-reference repairs use ``reference_refresh``.
   The first two identify batches at scenario-specific wait-and-see policies;
-  ``startup_centered_xbar`` identifies the common centered policy supplying
-  pre-economic cuts; ``startup_reference`` identifies the common final-reference
-  policy. Each reference
+  ``startup_centered_xbar`` identifies the common centered policy, the default
+  initial reference. ``startup_reference`` identifies the optional economic
+  policy or an explicit uncentered xbar evaluation. Each reference
   search round has a distinct evaluation ID.
 * ``phase`` is ``wait_and_see``, ``recourse``, or ``feasibility``. Ordinary and
   elastic solves retain the same evaluation ID, candidate ID, and source; only

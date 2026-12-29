@@ -38,6 +38,7 @@ DEFAULTS = {
     'stabilization_progress_recourse_rel_tol': 1e-4,
     'stabilization_reference': 'feasible_average',
     'stabilization_initial_reference': 'qp',
+    'stabilization_initial_reference_economic_lp': False,
     'stabilization_initial_reference_weight': 0.,
     'stabilization_target_distance': 1e-5,
     'stabilization_refresh_window': 5,

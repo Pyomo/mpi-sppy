@@ -1151,10 +1151,11 @@ def hub_driver(hub):
                 results = tuple(r for group in hub.cylinder_comm.allgather(certificates) for r in group)
                 worker_times = None
             coordinator.certify(candidate, results)
-            # Centering supplies cuts for the economic warm-up solve. Keep
-            # that final economic point as the reference/heuristic gate.
+            # By default the centered point certifies the reference. The
+            # optional economic stage postpones that gate until its evaluation.
             certified_reference = (candidate.reference_eligible
-                and candidate.source != 'startup_centered_xbar'
+                and not (candidate.source == 'startup_centered_xbar' and owner.options.get(
+                    'stabilization_initial_reference_economic_lp', DEFAULTS['stabilization_initial_reference_economic_lp']))
                 and all(r.status.value == 'optimal' for r in results))
             if certified_reference:
                 if not reference_ready and len(channels) > 1 and hub.global_rank == 0:

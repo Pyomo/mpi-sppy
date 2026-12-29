@@ -199,7 +199,7 @@ class TestStabilizationMPI(unittest.TestCase):
 
     def test_iteration_limit_retains_trial_point_and_its_true_cost(self):
         options = self.options()
-        options['max_iter'] = 3  # Centered/economic warm-up, then the first ordinary trial.
+        options['max_iter'] = 2  # Centered warm-up, then the first ordinary trial.
         result = self.solve(('a','b'), scenario, options, master_creator=explicit)
         self.assertEqual(result.termination, 'iteration_limit')
         x, = result.first_stage
@@ -223,7 +223,7 @@ class TestStabilizationMPI(unittest.TestCase):
                                   scenario_creator_kwargs=dict(constant_recourse=True))
         self.check_snapshots(result, 0.)
         self.assertEqual(result.incumbent_source, 'master_evaluation')
-        self.assertEqual(result.iterations, 3)  # Centered and economic warm-up rounds, then separation.
+        self.assertEqual(result.iterations, 2)  # Centered warm-up, then separation.
         if MPI.COMM_WORLD.Get_rank() != 2:
             self.assertIn(0., bounds)
         else:
@@ -238,7 +238,7 @@ class TestStabilizationMPI(unittest.TestCase):
         result = self.solve(('a',), single, self.options())
         self.check_snapshots(result, 0.)
         self.assertEqual(result.incumbent_source, 'master_evaluation')
-        self.assertEqual(result.iterations, 3)  # Centered and economic warm-up rounds, then separation.
+        self.assertEqual(result.iterations, 2)  # Centered warm-up, then separation.
 
     def test_one_point_control(self):
         result = self.solve(('a', 'b'), scenario,
@@ -269,7 +269,7 @@ class TestStabilizationMPI(unittest.TestCase):
     def test_fractional_startup_anchor_never_supplies_an_integer_bound(self):
         from mpisppy.tests.test_lshaped_startup import scenario as integer_scenario
         options = self.options()
-        options['max_iter'] = 2  # Certify the economic reference, without an ordinary round.
+        options['max_iter'] = 1  # Certify the centered reference, without an ordinary round.
         result = self.solve(('a', 'b'), integer_scenario, options, seed=None)
         self.assertIsNone(result.inner_bound)
         self.assertIsNone(result.first_stage)
@@ -427,7 +427,7 @@ class TestStabilizationMPI(unittest.TestCase):
             self.check_snapshots(result, 1.25)
             self.assertTrue(overlapped)
             self.assertEqual(result.incumbent_source, 'master_evaluation')
-            self.assertEqual(result.iterations, 3)  # Centered and economic warm-up rounds, then separation.
+            self.assertEqual(result.iterations, 2)  # Centered warm-up, then separation.
             self.assertEqual(result.first_stage, (1.,))
             if MPI.COMM_WORLD.Get_rank() == 2:
                 self.assertEqual(result.local_diagnostics['master_point_evaluations'], 1)
@@ -548,7 +548,7 @@ class TestAdaptiveStabilizationMPI(TestStabilizationMPI):
         result = self.solve(('a', 'b'), scenario,
             self.options(payload_words=16, control_payload_words=16), master_creator=explicit)
         self.check_snapshots(result, 1.25)
-        self.assertEqual(result.iterations, 3)  # Centered and economic warm-up rounds, then separation.
+        self.assertEqual(result.iterations, 2)  # Centered warm-up, then separation.
         if MPI.COMM_WORLD.Get_rank() == 2:
             stats = result.local_diagnostics['synchronous_stabilization']
             self.assertEqual(sum(r['trials'] for r in stats['adaptive_alpha']), 1)

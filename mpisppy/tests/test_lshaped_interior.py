@@ -268,12 +268,17 @@ class TestInteriorReference(unittest.TestCase):
         cfg = configuration()
         cfg.import_argparse(cfg.create_parser('reference').parse_args([
             '--lshaped-stabilization-initial-reference', 'qp',
+            '--lshaped-stabilization-initial-reference-economic-lp',
             '--lshaped-stabilization-target-distance', '.02',
             '--lshaped-stabilization-initial-reference-time-limit', '12.5']))
         options = lshaped_runtime_options(cfg)
         self.assertEqual(options['stabilization_initial_reference'], 'qp')
+        self.assertTrue(options['stabilization_initial_reference_economic_lp'])
         self.assertEqual(options['stabilization_target_distance'], .02)
         self.assertEqual(options['stabilization_initial_reference_time_limit'], 12.5)
+        for value in (1, 'true', None):
+            with self.subTest(economic_lp=value), self.assertRaisesRegex(ValueError, 'economic_lp must be boolean'):
+                validate_stabilization_options({'stabilization_initial_reference_economic_lp': value})
 
     def test_complete_snapshot_seeds_fractional_reference_and_retained_weight(self):
         data = master_data()

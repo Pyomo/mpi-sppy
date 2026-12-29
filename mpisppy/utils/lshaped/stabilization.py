@@ -122,6 +122,10 @@ def validate_stabilization_options(options, embedded=()):
     initial = options.setdefault('stabilization_initial_reference', DEFAULTS['stabilization_initial_reference'])
     if initial not in ('qp', 'xbar', 'none'):
         raise ValueError('stabilization_initial_reference must be qp, xbar, or none; Ipopt modes were replaced by qp')
+    economic = options.setdefault('stabilization_initial_reference_economic_lp',
+                                  DEFAULTS['stabilization_initial_reference_economic_lp'])
+    if not isinstance(economic, bool):
+        raise ValueError('stabilization_initial_reference_economic_lp must be boolean')
     if not enabled:
         # Disabled stabilization (also the default for embedded scenarios)
         # must not run the reference search just because the enabled default does.

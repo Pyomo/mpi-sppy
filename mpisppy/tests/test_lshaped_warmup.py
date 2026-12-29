@@ -49,12 +49,10 @@ class TestReferenceWarmup(unittest.TestCase):
         owner = self.owner()
         warmup = ReferenceWarmup(owner)
         point = warmup.propose(2)
+        self.assertEqual(point.source, 'startup_centered_xbar')
+        self.assertAlmostEqual(point.values[0], .5, places=5)
+        self.assertNotIn('economic LP solve', warmup.stats['timings'])
         self.assertIsNone(owner.startup_anchor[1])
-        warmup.accept(point, (), (dict(scenario_id='s', status='optimal', objective=3.),))
-        self.assertTrue(warmup.active)
-        self.assertIsNone(owner.startup_anchor[1])
-        point = warmup.propose(4)
-        self.assertEqual(point.source, 'startup_reference')
         warmup.accept(point, (), (dict(scenario_id='s', status='optimal', objective=3.),))
         self.assertFalse(warmup.active)
         self.assertEqual(warmup.stats['status'], 'accepted')
@@ -63,6 +61,7 @@ class TestReferenceWarmup(unittest.TestCase):
         self.assertEqual(snapshot[owner.descriptor.eta_variables['s']], 3.)
         self.assertAlmostEqual(snapshot[owner.descriptor.model.aux], 2*point.values[0])
         self.assertIsNone(owner.best_master_solution)
+        self.assertNotIn('proposed_margins', warmup.data)
 
     def test_centered_cuts_change_economic_solution_with_same_margins(self):
         for solver in ('highs', 'xpress_persistent', 'gurobi_persistent', 'cplex_persistent'):
@@ -70,6 +69,7 @@ class TestReferenceWarmup(unittest.TestCase):
                 continue
             with self.subTest(solver=solver):
                 owner = self.owner(root_solver=solver,
+                    stabilization_initial_reference_economic_lp=True,
                     root_solver_options={'threads': 1} if solver != 'highs' else {},
                     stabilization_target_distance=.1, feasibility_tolerance=1e-7)
                 warmup = ReferenceWarmup(owner)
@@ -102,7 +102,7 @@ class TestReferenceWarmup(unittest.TestCase):
                 self.assertEqual(owner.startup_anchor, (economic.values, (.2,)))
                 self.assertIsNone(warmup.margins)
 
-    def test_infeasible_centered_point_rebuilds_margins_before_economic_solve(self):
+    def test_infeasible_centered_point_rebuilds_margins_before_certification(self):
         owner = self.owner(stabilization_target_distance=.1)
         warmup = ReferenceWarmup(owner)
         centered = warmup.propose(2)
@@ -113,9 +113,8 @@ class TestReferenceWarmup(unittest.TestCase):
         centered = warmup.propose(4)
         self.assertAlmostEqual(centered.values[0], .7, places=5)
         warmup.accept(centered, (), (dict(scenario_id='s', status='optimal', objective=0.),))
-        self.assertEqual(warmup.stage, 'economic')
-        economic = warmup.propose(6)
-        self.assertAlmostEqual(economic.values[0], .7, places=5)
+        self.assertFalse(warmup.active)
+        self.assertEqual(owner.startup_anchor, (centered.values, (0.,)))
 
     def test_interruption_discards_uncertified_snapshot(self):
         owner = self.owner()
@@ -138,7 +137,7 @@ class TestReferenceWarmup(unittest.TestCase):
                 self.assertEqual(warmup.stats['status'], 'time_limit')
 
     def test_budget_after_centered_evaluation_discards_saved_margins(self):
-        owner = self.owner()
+        owner = self.owner(stabilization_initial_reference_economic_lp=True)
         warmup = ReferenceWarmup(owner)
         point = warmup.propose(2)
         warmup.accept(point, (), (dict(scenario_id='s', status='optimal', objective=3.),))
@@ -183,6 +182,12 @@ class TestWarmupMPI(unittest.TestCase):
                     abs_gap=1e-6, rel_gap=0., **extra)
 
     def test_reported_rounds_gate_heuristics_and_preserve_bound(self):
+        self.check_reported_rounds(economic=False)
+
+    def test_optional_economic_round_gates_heuristics_and_preserves_bound(self):
+        self.check_reported_rounds(economic=True)
+
+    def check_reported_rounds(self, *, economic):
         from mpisppy.opt import lshaped_driver
         from mpisppy.utils.lshaped import interior
         observed, heuristics, messages = [], [], []
@@ -206,6 +211,7 @@ class TestWarmupMPI(unittest.TestCase):
              patch.object(interior, 'global_toc', report):
             result = solve_lshaped(('a', 'b'), incomplete_scenario,
                 self.options(cut_group_max_count=1, lp_max_iter=100, max_iter=40,
+                             stabilization_initial_reference_economic_lp=economic,
                              payload_words=4, control_payload_words=4))
         records = MPI.COMM_WORLD.allgather((observed, heuristics, messages))
         warmup = [entry for entry in records[0][0] if entry[0].phase == 'warmup']
@@ -223,8 +229,10 @@ class TestWarmupMPI(unittest.TestCase):
         self.assertTrue(all(point.phase != 'warmup' for point in records[2][1]))
         logs = records[0][2] + records[1][2]
         self.assertTrue(any('warmup, startup_centered_xbar, round 1' in line for line in logs))
-        self.assertTrue(any('centered xbar evaluated; cuts installed' in line for line in logs))
-        self.assertEqual(warmup[-1][0].source, 'startup_reference')
+        self.assertEqual(any('economic LP starting' in line for line in logs), economic)
+        self.assertEqual(any('centered xbar evaluated; cuts installed' in line for line in logs), economic)
+        source = 'startup_reference' if economic else 'startup_centered_xbar'
+        self.assertEqual(warmup[-1][0].source, source)
         self.assertTrue(any('recourse evaluation seconds' in line for line in logs))
         self.assertTrue(any('switching to regular L-shaped rounds' in line for line in logs))
         self.assertEqual(result.termination, 'optimal')
@@ -232,8 +240,8 @@ class TestWarmupMPI(unittest.TestCase):
         self.assertNotEqual(result.incumbent_source, 'startup_reference')
         if MPI.COMM_WORLD.rank == 0:
             sources = result.local_diagnostics['stabilization_average']['sources']
-            self.assertNotIn('startup_centered_xbar', sources)
-            self.assertIn('startup_reference', sources)
+            self.assertNotIn('startup_centered_xbar' if economic else 'startup_reference', sources)
+            self.assertIn(source, sources)
 
     def test_iteration_limit_stops_during_warmup_without_starting_heuristics(self):
         with patch.object(LShapedNeighborhoodModel, 'solve_neighborhood',

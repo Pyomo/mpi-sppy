@@ -267,8 +267,8 @@ class ReferenceWarmup:
 
     Only one proposal is in flight. Its complete snapshot stays on the master,
     and becomes a stabilization reference only after same-point certification.
-    Centered-xbar proposals first supply cuts for the final economic search;
-    their achieved margins are saved between proposals on the restored master.
+    The certified centered point is the default reference. An optional economic
+    search follows its cut installation under the saved margin restrictions.
     """
 
     def __init__(self, owner):
@@ -276,6 +276,8 @@ class ReferenceWarmup:
         self.active = bool(owner.options.get('_reference_warmup', False))
         self.started = time.monotonic()
         self.method = owner.options.get('stabilization_initial_reference', 'none')
+        self.economic = owner.options.get('stabilization_initial_reference_economic_lp',
+                                          DEFAULTS['stabilization_initial_reference_economic_lp'])
         self.stage = 'centered_xbar' if self.method == 'qp' else 'xbar'
         self.margins = None
         self.data = {}
@@ -300,8 +302,9 @@ class ReferenceWarmup:
         self.data.pop('proposed_snapshot', None)
         self.data.pop('proposed_margins', None)
         self.margins = None
+        reference = 'centered xbar' if self.stage == 'centered_xbar' else self.stage
         detail = (f'{status}; ending warm-up' if not continuing else
-                  'first reference certified; switching to regular L-shaped rounds'
+                  f'first reference certified ({reference}); switching to regular L-shaped rounds'
                   if status == 'accepted' else
                   f'{status}; switching to regular L-shaped rounds without a warm-up reference')
         global_toc(f'L-shaped warm-up: {detail}', True)
@@ -360,13 +363,14 @@ class ReferenceWarmup:
         self.stats['optimality_cuts'] += sum(bool(cut.eta_coefficients) for cut in cuts)
         feasible = all(status['status'] == 'optimal' for status in statuses)
         if self.stage == 'centered_xbar' and feasible and candidate.reference_eligible:
+            self.stats['centered_xbar_rounds'] = self.stats['rounds']
+        if self.economic and self.stage == 'centered_xbar' and feasible and candidate.reference_eligible:
             if not continuing:
                 # The driver's shutdown supplies the actual termination reason.
                 return
             self.margins = self.data.pop('proposed_margins')
             self.data.pop('proposed_snapshot')
             self.stage = 'economic'
-            self.stats['centered_xbar_rounds'] = self.stats['rounds']
             global_toc('L-shaped warm-up: centered xbar evaluated; cuts installed; '
                        'continuing with the margin-restricted economic LP', True)
             return

@@ -215,6 +215,7 @@ class TestLShapedConfiguration(unittest.TestCase):
                         stabilization_adaptive_alpha=True, neighborhood_strategy='rens_then_rins',
                         stabilization_reference='feasible_average', stabilization_average_half_life=2.,
                         stabilization_initial_reference='qp', stabilization_initial_reference_weight=0.,
+                        stabilization_initial_reference_economic_lp=False,
                         stabilization_target_distance=1e-5,
                         stabilization_refresh_window=5, stabilization_refresh_gap_fraction=.1,
                         stabilization_refresh_max_rounds=3,
