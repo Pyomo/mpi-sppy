@@ -29,11 +29,13 @@ from mpisppy.utils.lshaped.defaults import (
     resolve_lp_recourse_rel_tol,
 )
 from mpisppy.utils.lshaped.incumbent import complete_policy, next_proposal
+from mpisppy.utils.lshaped.interior import ReferenceWarmup
 from mpisppy.utils.lshaped.protocol import (
     LShapedProtocolError,
     MasterCandidate,
     exact_id,
 )
+from mpisppy.utils.lshaped.reference_refresh import ReferenceRefresh
 from mpisppy.utils.lshaped.stabilization import (
     STABILIZED_SOURCE,
     FeasiblePointAverage,
@@ -429,10 +431,8 @@ def master_driver(master):
             state.start_lp_phase()
     stabilization = SynchronousStabilizer(owner)
     stabilization.initialize()
-    from mpisppy.utils.lshaped.interior import ReferenceWarmup
     warmup = ReferenceWarmup(owner)
     owner.reference_warmup = warmup
-    from mpisppy.utils.lshaped.reference_refresh import ReferenceRefresh
     refresh = ReferenceRefresh(owner, stabilization)
     owner.reference_refresh = refresh
     owner.best_master_solution = None

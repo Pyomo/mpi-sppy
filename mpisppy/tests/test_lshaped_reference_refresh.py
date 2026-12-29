@@ -85,7 +85,7 @@ class TestReferenceRefresh(unittest.TestCase):
                     raise TriggerChecked
 
                 with patch('mpisppy.opt.lshaped_driver.SynchronousStabilizer', return_value=stabilization), \
-                     patch('mpisppy.utils.lshaped.reference_refresh.ReferenceRefresh', return_value=refresh), \
+                     patch('mpisppy.opt.lshaped_driver.ReferenceRefresh', return_value=refresh), \
                      patch.object(refresh, 'begin', side_effect=check_trigger):
                     with self.assertRaises(TriggerChecked):
                         master_driver(channel)
