@@ -159,7 +159,7 @@ LSHAPED_OPTIONS = (
 
 LSHAPED_PYTHON_OPTIONS = (
     ("cut_groups", "Mapping of group names to scenario sequences for grouped cuts (Python API)", dict, None),
-    ("cut_group_scales", "Solution-grouping coordinate divisors in nonant order; None entries use bound widths (Python API)", list, None),
+    ("cut_group_scales", "Solution-grouping coordinate divisors in nonant order; None uses bound widths, zero excludes a coordinate (Python API)", list, None),
 )
 
 # Here None means an explicit setting, not "leave the runtime default alone".
@@ -800,7 +800,7 @@ class Config(pyofig.ConfigDict):
                            description="JSON mapping of group names to scenario lists for grouped cuts",
                            domain=str, default=None)
         self.add_to_config("lshaped_cut_group_scales_file",
-                           description="JSON list of solution-grouping coordinate divisors; null entries use bound widths",
+                           description="JSON list of solution-grouping coordinate divisors; null uses bound widths, zero excludes a coordinate",
                            domain=str, default=None)
 
 

@@ -250,10 +250,17 @@ threshold and imposes no size balancing; cap-only chooses that many groups
 with contiguous group counts, explicit group mappings/files, and explicit
 ``single``/``multicut`` modes. Membership stays fixed for the run.
 
-Unbounded coordinates need explicit positive finite scales through
+Coordinate scales can be supplied through
 ``--lshaped-cut-group-scales-file scales.json``: a JSON list in nonant order,
-with ``null`` entries using bound widths. Python users can supply
-``cfg.lshaped_cut_group_scales``. Automatic grouping uses existing startup LP
+with ``null`` entries using bound widths, positive finite entries specifying
+divisors, and zero entries excluding coordinates from both the distance and
+the RMS denominator. For example, ``[null, 0, 100]`` uses the first variable's
+bound width, excludes the second variable, and divides the third by 100.
+Unbounded coordinates require a positive finite scale or zero to exclude them.
+If all coordinates are fixed or excluded, all distances are zero.
+Python users can supply ``cfg.lshaped_cut_group_scales`` using ``None`` for
+``null``. Exclusion affects only grouping distances; the variables remain in
+the models and cuts. Automatic grouping uses existing startup LP
 solutions, adds no solves, and requires SciPy. Its diagnostics report the
 threshold-implied count, actual count, whether the cap forced merges, and
 the resulting maximum distance. A threshold of 0.05 means 5% of variable

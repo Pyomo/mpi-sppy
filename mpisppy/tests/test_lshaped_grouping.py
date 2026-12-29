@@ -53,7 +53,11 @@ class TestSolutionGrouping(unittest.TestCase):
         indices, scales = coordinate_scales(bounds, [None, None, 100.])
         np.testing.assert_array_equal(indices, [0, 2])
         np.testing.assert_array_equal(scales, [10., 100.])
-        for supplied in ([1.], [0., None, 100.], [True, None, 100.], [1., None, np.inf]):
+        indices, scales = coordinate_scales(bounds, [None, None, 0.])
+        np.testing.assert_array_equal(indices, [0])
+        np.testing.assert_array_equal(scales, [10.])
+        for supplied in ([1.], [-1., None, 100.], [True, None, 100.],
+                         [1., None, np.inf], [1., None, np.nan]):
             with self.subTest(supplied=supplied), self.assertRaises(ValueError):
                 coordinate_scales(bounds, supplied)
 
@@ -101,6 +105,31 @@ class TestSolutionGrouping(unittest.TestCase):
         self.assertEqual(info['active_coordinates'], 0)
         self.assertEqual(info['maximum_distance'], 0.)
 
+    def test_zero_scales_exclude_coordinates_from_rms_and_grouping(self):
+        context = MasterBuildContext(('a', 'b', 'c'), ('x', 'aux', 'free', 'fixed'),
+            dict.fromkeys(('a', 'b', 'c'), None), (), True, 0.,
+            first_stage_bounds=((0., 10.), (0., 100.), (None, None), (5., 5.)))
+        summaries = {'a': (0., (0., 0., -1e6, 5.)),
+                     'b': (0., (1., 100., 1e6, 5.)),
+                     'c': (0., (2., 50., 0., 5.))}
+        # The retained distance is .1, not .1/sqrt(3). Auxiliary variation
+        # cannot split the groups; excluded dimensions cannot dilute distance.
+        for threshold, count in ((.11, 2), (.09, 3)):
+            groups, info = distributed_solution_groups(MPI.COMM_SELF, summaries, context,
+                {'cut_group_threshold': threshold, 'cut_group_scales': [None, 0, 0, None]})
+            self.assertEqual(len(groups), count)
+            self.assertAlmostEqual(info['maximum_distance'], .1 if count == 2 else 0.)
+            self.assertEqual(info['active_coordinates'], 1)
+            self.assertEqual(info['fixed_coordinates'], 1)
+            self.assertEqual(info['excluded_coordinates'], 2)
+        groups, info = distributed_solution_groups(MPI.COMM_SELF, summaries, context,
+            {'cut_group_threshold': 0., 'cut_group_scales': [0, 0, 0, 0]})
+        self.assertEqual(list(dict(groups).values()), [('a', 'b', 'c')])
+        self.assertEqual(info['maximum_distance'], 0.)
+        self.assertEqual(info['active_coordinates'], 0)
+        self.assertEqual(info['fixed_coordinates'], 1)
+        self.assertEqual(info['excluded_coordinates'], 3)
+
     def test_scale_agreement_is_compact_and_preserves_local_options(self):
         import pickle
 
@@ -113,6 +142,8 @@ class TestSolutionGrouping(unittest.TestCase):
         self.assertLess(len(pickle.dumps(manifest)), 200)
         self.assertEqual(scale_manifest([None, 100]), scale_manifest((None, 100.)))
         self.assertNotEqual(scale_manifest([None, 100]), scale_manifest([None, 101]))
+        self.assertEqual(scale_manifest([None, 0]), scale_manifest([None, -0.]))
+        self.assertNotEqual(scale_manifest([None, 0]), scale_manifest([None, 1]))
         with self.assertRaises(ValueError):
             scale_manifest([None, float('nan')])
 
@@ -125,7 +156,7 @@ class TestSolutionGrouping(unittest.TestCase):
         from mpisppy.utils.cfg_vanilla import lshaped_runtime_options
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'scales.json'
-            path.write_text(json.dumps([None, 100.]))
+            path.write_text(json.dumps([None, 0, 100.]))
             cfg = configuration()
             cfg.import_argparse(cfg.create_parser('grouping').parse_args([
                 '--lshaped-cut-group-threshold', '.05', '--lshaped-cut-group-max-count', '20',
@@ -134,7 +165,7 @@ class TestSolutionGrouping(unittest.TestCase):
             self.assertEqual(options['cut_aggregation'], 'groups')
             self.assertEqual(options['cut_group_threshold'], .05)
             self.assertEqual(options['cut_group_max_count'], 20)
-            self.assertEqual(options['cut_group_scales'], [None, 100.])
+            self.assertEqual(options['cut_group_scales'], [None, 0, 100.])
             cfg.lshaped_cut_groups_file = '/not/read/on/conflict.json'
             with self.assertRaisesRegex(ValueError, 'conflicts'):
                 lshaped_runtime_options(cfg)
@@ -198,13 +229,19 @@ class TestSolutionGroupingMPI(unittest.TestCase):
         # Deliberately different ownership order; rank 1 owns nothing.
         selected = (2, 0) if comm.rank == 0 else (3, 1) if comm.rank == 2 else ()
         summaries = {names[i]: (0., tuple(values[i])) for i in selected}
-        expected, _ = cluster_distances(names, squareform(pdist(values[:, :3]/[10., 100., 2.]))/np.sqrt(3),
-                                        threshold=.15)
-        with patch('mpisppy.utils.lshaped.grouping.COORDINATES_PER_BLOCK', 2):
-            groups, info = distributed_solution_groups(comm, summaries, context,
-                {'cut_group_threshold': .15})
-        self.assertEqual(groups, expected)
-        self.assertAlmostEqual(info['maximum_distance'], .1)
+        for scales, active in ((None, [0, 1, 2]), ([None, 0, None, None], [0, 2]),
+                               ([0, 0, 0, 0], [])):
+            with self.subTest(scales=scales):
+                matrix = (squareform(pdist(values[:, active]/np.array([10., 100., 2.])[active]))
+                          / np.sqrt(len(active)) if active else np.zeros((4, 4)))
+                expected, _ = cluster_distances(names, matrix, threshold=.15)
+                with patch('mpisppy.utils.lshaped.grouping.COORDINATES_PER_BLOCK', 2):
+                    groups, info = distributed_solution_groups(comm, summaries, context,
+                        {'cut_group_threshold': .15, 'cut_group_scales': scales})
+                self.assertEqual(groups, expected)
+                self.assertAlmostEqual(info['maximum_distance'], .1 if active else 0.)
+                self.assertEqual(info['active_coordinates'], len(active))
+                self.assertEqual(info['excluded_coordinates'], 3-len(active))
     def abort_mid_block_distance_failure(self):
         from scipy.spatial.distance import cdist
         comm = MPI.COMM_WORLD

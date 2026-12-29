@@ -63,8 +63,8 @@ def _validate_scales(supplied):
         raise ValueError('cut_group_scales must be a sequence aligned with first-stage variables')
     for i, value in enumerate(supplied):
         if value is not None and (isinstance(value, bool) or not isinstance(value, Real)
-                                  or not math.isfinite(value) or value <= 0):
-            raise ValueError(f'cut_group_scales[{i}] must be finite and positive, or None')
+                                  or not math.isfinite(value) or value < 0):
+            raise ValueError(f'cut_group_scales[{i}] must be finite and nonnegative, or None')
 
 
 def scale_manifest(supplied):
@@ -73,11 +73,12 @@ def scale_manifest(supplied):
     # None maps to a canonical NaN marker; user NaNs are rejected above. Fixed
     # byte order and float normalization equate supported int/float scales.
     packed = np.asarray(supplied, dtype='<f8')
+    packed[packed == 0] = 0.  # Canonicalize signed zero exclusions.
     return ('scale-sha256', len(supplied), hashlib.sha256(packed.tobytes()).hexdigest())
 
 
 def coordinate_scales(bounds, supplied=None):
-    """Return active indices and divisors; fixed coordinates never contribute."""
+    """Return active indices and divisors, omitting fixed and zero-scale coordinates."""
     if supplied is not None:
         _validate_scales(supplied)
         if len(supplied) != len(bounds):
@@ -85,6 +86,8 @@ def coordinate_scales(bounds, supplied=None):
     indices, scales = [], []
     for i, (lower, upper) in enumerate(bounds):
         explicit = supplied[i] if supplied is not None else None
+        if explicit == 0:
+            continue
         if lower is not None and upper is not None and lower == upper:
             continue
         scale = explicit if explicit is not None else (
@@ -222,8 +225,10 @@ def distributed_solution_groups(comm, summaries, context, options):
             matrix[:] = matrix[np.ix_(permutation, permutation)]
         groups, diagnostics = cluster_distances(names, matrix,
             options.get('cut_group_threshold'), options.get('cut_group_max_count'))
-        diagnostics.update(active_coordinates=len(indices),
-                           fixed_coordinates=len(context.variable_ids)-len(indices))
+        fixed = sum(lower is not None and upper is not None and lower == upper
+                    for lower, upper in context.first_stage_bounds)
+        diagnostics.update(active_coordinates=len(indices), fixed_coordinates=fixed,
+                           excluded_coordinates=len(context.variable_ids)-len(indices)-fixed)
         return groups, diagnostics
     result = comm.bcast(cluster(), root=root)
     result[1]['seconds'] = comm.allreduce(time.perf_counter()-started, op=MPI.MAX)
