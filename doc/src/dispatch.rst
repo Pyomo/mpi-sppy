@@ -115,5 +115,7 @@ Limitations
   from them without it.
 * ``--solver-log-dir`` and ``--tee-rank0-solves`` do nothing for this spoke; its
   solves print no log.
-* Extensions, ``--lagrangian-starting-mipgap``, ``--lagrangian-mipgaps-json`` and
-  ``--lagrangian-try-jensens-first`` do not apply to it.
+* Extensions do not apply to it.
+* ``--lagrangian-starting-mipgap``, ``--lagrangian-mipgaps-json`` and
+  ``--lagrangian-try-jensens-first`` are errors unless ``--lagrangian`` is also
+  given, and then only that spoke uses them.

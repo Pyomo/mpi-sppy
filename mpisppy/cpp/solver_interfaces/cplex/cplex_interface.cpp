@@ -447,8 +447,18 @@ void CPLEXInterface::interruptSolve() {
   }
 }
 
+namespace {
+// Frees an array when it goes out of scope.  Concert keeps an array until its
+// environment ends, and here that is as long as the model.
+struct EndArray {
+  IloNumArray& array;
+  ~EndArray() { array.end(); }
+};
+}  // namespace
+
 std::vector<double> CPLEXInterface::copyEntireSolution() const {
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   cplex.getValues(vals, vars);
   std::vector<double> returnVector(vals.getSize());
   for (IloInt i = 0; i < vals.getSize(); ++i) {
@@ -464,6 +474,7 @@ void CPLEXInterface::extractNonantSolution(std::vector<double>& nonantSolution) 
     throw std::runtime_error("bad call to extractNonantSolution");
   }
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   cplex.getValues(vals, vars);
   int j = 0;
   for (const auto& [nd, indexList] : nonantIndexes) {
@@ -483,6 +494,7 @@ void CPLEXInterface::extractNodeSolution(const std::string nodeName,
     throw std::runtime_error("bad call to extractNodeSolution");
   }
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   cplex.getValues(vals, vars);
   int j = 0;
   for (const auto& i : nI) {
@@ -496,6 +508,7 @@ bool CPLEXInterface::setStartAtCurrent() {
     return false;
   }
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   try {
     cplex.getValues(vals, vars);
     cplex.addMIPStart(vars, vals, IloCplex::MIPStartAuto, "fromCurrent");
