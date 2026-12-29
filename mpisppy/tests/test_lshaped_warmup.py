@@ -13,6 +13,7 @@ from mpisppy.opt.lshaped_driver import Coordinator
 from mpisppy.opt.lshaped_models import LShapedMasterModel
 from mpisppy.opt.lshaped_neighborhood import LShapedNeighborhoodModel
 from mpisppy.tests.test_lshaped_interior import incomplete_scenario, master_data
+from mpisppy.utils.lshaped.data import CutRecord
 from mpisppy.utils.lshaped.interior import ReferenceWarmup
 from mpisppy.utils.lshaped.master import MasterBuildContext
 from mpisppy.utils.lshaped.numeric import NumericCodec
@@ -24,8 +25,8 @@ class TestReferenceWarmup(unittest.TestCase):
         data = master_data()
         context = MasterBuildContext(('s',), ('x', 'y'), {'s': 0.}, (), True, 0.)
         owner = LShapedMasterModel(('s',), context, 'warmup',
-            options=dict(root_solver='highs', _reference_warmup=True,
-                         stabilization_initial_reference='qp', **options),
+            options=dict({'root_solver': 'highs', '_reference_warmup': True,
+                          'stabilization_initial_reference': 'qp'}, **options),
             mpicomm=MPI.COMM_SELF, startup_reference_data=data,
             startup_anchor=((.5, .5), None))
         owner.initialize_master()
@@ -50,6 +51,11 @@ class TestReferenceWarmup(unittest.TestCase):
         point = warmup.propose(2)
         self.assertIsNone(owner.startup_anchor[1])
         warmup.accept(point, (), (dict(scenario_id='s', status='optimal', objective=3.),))
+        self.assertTrue(warmup.active)
+        self.assertIsNone(owner.startup_anchor[1])
+        point = warmup.propose(4)
+        self.assertEqual(point.source, 'startup_reference')
+        warmup.accept(point, (), (dict(scenario_id='s', status='optimal', objective=3.),))
         self.assertFalse(warmup.active)
         self.assertEqual(warmup.stats['status'], 'accepted')
         self.assertEqual(owner.startup_anchor, (point.values, (3.,)))
@@ -57,6 +63,59 @@ class TestReferenceWarmup(unittest.TestCase):
         self.assertEqual(snapshot[owner.descriptor.eta_variables['s']], 3.)
         self.assertAlmostEqual(snapshot[owner.descriptor.model.aux], 2*point.values[0])
         self.assertIsNone(owner.best_master_solution)
+
+    def test_centered_cuts_change_economic_solution_with_same_margins(self):
+        for solver in ('highs', 'xpress_persistent', 'gurobi_persistent', 'cplex_persistent'):
+            if not pyo.SolverFactory(solver).available(exception_flag=False):
+                continue
+            with self.subTest(solver=solver):
+                owner = self.owner(root_solver=solver,
+                    root_solver_options={'threads': 1} if solver != 'highs' else {},
+                    stabilization_target_distance=.1, feasibility_tolerance=1e-7)
+                warmup = ReferenceWarmup(owner)
+                model = owner.descriptor.model
+                expression = model.obj.expr
+                centered = warmup.propose(2)
+                self.assertIsNotNone(centered, warmup.stats)
+                self.assertEqual(centered.source, 'startup_centered_xbar')
+                self.assertAlmostEqual(centered.values[0], .5, places=5)
+                self.assertAlmostEqual(warmup.data['proposed_snapshot'][model.aux], 1., places=5)
+                self.assertIs(model.obj.expr, expression)
+                self.assertTrue(model.x[0].is_binary())
+                self.assertFalse(hasattr(model, '_lshaped_margin_search'))
+                # Without this cut, the economic LP chooses x[0] ~= .1.
+                # Evaluating q(x)=2-2*x at the centered point supplies this row.
+                cut = CutRecord('centered', 's', 2, 2., ('x',), (-2.,), (('s', -1.),))
+                owner.apply_cut_update((cut,))
+                warmup.accept(centered, (cut,), (dict(scenario_id='s', status='optimal', objective=1.),))
+                margins = warmup.margins
+                economic = warmup.propose(4)
+                self.assertNotIn('margin QP solve', warmup.stats['timings'])
+                self.assertAlmostEqual(economic.values[0], .9, places=5)
+                self.assertAlmostEqual(economic.eta_values[0], .2, places=5)
+                for slack, lower in margins:
+                    self.assertGreaterEqual(pyo.value(slack)+1e-7, lower)
+                self.assertTrue(owner.validation_cache.feasible(1e-6, check_integrality=False))
+                self.assertFalse(hasattr(model, '_lshaped_margin_search'))
+                warmup.accept(economic, (), (dict(scenario_id='s', status='optimal', objective=.2),))
+                self.assertFalse(warmup.active)
+                self.assertEqual(owner.startup_anchor, (economic.values, (.2,)))
+                self.assertIsNone(warmup.margins)
+
+    def test_infeasible_centered_point_rebuilds_margins_before_economic_solve(self):
+        owner = self.owner(stabilization_target_distance=.1)
+        warmup = ReferenceWarmup(owner)
+        centered = warmup.propose(2)
+        cut = CutRecord('repair', 's', 2, .6, ('x',), (-1.,))
+        owner.apply_cut_update((cut,))
+        warmup.accept(centered, (cut,), (dict(scenario_id='s', status='infeasible', objective=None),))
+        self.assertEqual(warmup.stage, 'centered_xbar')
+        centered = warmup.propose(4)
+        self.assertAlmostEqual(centered.values[0], .7, places=5)
+        warmup.accept(centered, (), (dict(scenario_id='s', status='optimal', objective=0.),))
+        self.assertEqual(warmup.stage, 'economic')
+        economic = warmup.propose(6)
+        self.assertAlmostEqual(economic.values[0], .7, places=5)
 
     def test_interruption_discards_uncertified_snapshot(self):
         owner = self.owner()
@@ -77,6 +136,21 @@ class TestReferenceWarmup(unittest.TestCase):
                     self.assertIsNone(warmup.propose(2))
                 self.assertFalse(warmup.active)
                 self.assertEqual(warmup.stats['status'], 'time_limit')
+
+    def test_budget_after_centered_evaluation_discards_saved_margins(self):
+        owner = self.owner()
+        warmup = ReferenceWarmup(owner)
+        point = warmup.propose(2)
+        warmup.accept(point, (), (dict(scenario_id='s', status='optimal', objective=3.),))
+        self.assertIsNotNone(warmup.margins)
+        owner.options['stabilization_initial_reference_time_limit'] = 0.
+        with patch('mpisppy.utils.lshaped.interior.propose_reference',
+                   side_effect=AssertionError('expired economic proposal')):
+            self.assertIsNone(warmup.propose(4))
+        self.assertIsNone(warmup.margins)
+        self.assertFalse(warmup.active)
+        self.assertIsNone(owner.startup_anchor[1])
+        self.assertFalse(hasattr(owner.descriptor.model, '_lshaped_margin_search'))
 
     def test_xbar_eligibility_respects_eta_bounds(self):
         owner = self.owner()
@@ -148,12 +222,18 @@ class TestWarmupMPI(unittest.TestCase):
         self.assertEqual(records[2][1][0].phase, 'lp')
         self.assertTrue(all(point.phase != 'warmup' for point in records[2][1]))
         logs = records[0][2] + records[1][2]
-        self.assertTrue(any('warmup, startup_reference, round 1' in line for line in logs))
+        self.assertTrue(any('warmup, startup_centered_xbar, round 1' in line for line in logs))
+        self.assertTrue(any('centered xbar evaluated; cuts installed' in line for line in logs))
+        self.assertEqual(warmup[-1][0].source, 'startup_reference')
         self.assertTrue(any('recourse evaluation seconds' in line for line in logs))
         self.assertTrue(any('switching to regular L-shaped rounds' in line for line in logs))
         self.assertEqual(result.termination, 'optimal')
         self.assertAlmostEqual(result.inner_bound, 8.75)
         self.assertNotEqual(result.incumbent_source, 'startup_reference')
+        if MPI.COMM_WORLD.rank == 0:
+            sources = result.local_diagnostics['stabilization_average']['sources']
+            self.assertNotIn('startup_centered_xbar', sources)
+            self.assertIn('startup_reference', sources)
 
     def test_iteration_limit_stops_during_warmup_without_starting_heuristics(self):
         with patch.object(LShapedNeighborhoodModel, 'solve_neighborhood',

@@ -227,7 +227,10 @@ def select_local(owner, candidate):
                     anchored = pool.anchor_value(primary_id, anchor) + float(np.dot(
                         row.eta_coefficients, anchor.eta_values[row.eta_indices]))
                     primary = (violation, anchored)
-                if violation > tolerance and row.delivery == 'available':
+                # Install the common-point support before the economic LP,
+                # even if its arbitrary QP eta seed already satisfies it.
+                if (row.delivery == 'available' and
+                        (violation > tolerance or candidate.source == 'startup_centered_xbar')):
                     admitted.append(primary_id)
                     if adaptive:
                         trial_violation = pool.affine_value(primary_id, trial_values) + float(np.dot(
@@ -374,7 +377,8 @@ def select_grouped(owner, candidate, selection):
             complete = [(evaluation, total[g, j, 0]-group_eta, total[g, j, 1]-anchor_eta)
                         for j, evaluation in enumerate(bundles) if total[g, j, 2] == len(members)]
             primary = next((row for row in complete if row[0] == candidate.candidate_id), None)
-            chosen = [primary[0]] if primary is not None and primary[1] > tolerance else []
+            chosen = ([primary[0]] if primary is not None and
+                      (primary[1] > tolerance or candidate.source == 'startup_centered_xbar') else [])
             if chosen:
                 primary_groups.add(groups[g][0])
             if anchor is not None and limit > 1:
@@ -412,7 +416,8 @@ def select_grouped(owner, candidate, selection):
     screening = replace(candidate, values=tuple(values), eta_values=tuple(etas),
                         screening_values=(), screening_eta_values=())
     preview = state.combine(screening, contributors, comm,
-                            limit=min(limit, 2), tolerance=tolerance, reserve=False)
+                            limit=min(limit, 2), tolerance=tolerance, reserve=False,
+                            force=candidate.source == 'startup_centered_xbar')
     def feedback():
         if not adaptive:
             return

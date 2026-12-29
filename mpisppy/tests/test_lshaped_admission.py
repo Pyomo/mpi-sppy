@@ -53,6 +53,24 @@ def add(o, scenario, evaluation, current, anchored, fresh=False):
 
 
 class TestGeometricAdmission(unittest.TestCase):
+    def test_centered_startup_delivers_nonviolated_primary_cuts(self):
+        for grouped in (False, True):
+            with self.subTest(grouped=grouped):
+                o = owner(grouped=grouped, limit=1)
+                for name in o.context.scenario_names:
+                    add(o, name, 2, 1., -1., fresh=True)
+                candidate = MasterCandidate(2, (0.,), (10.,)*len(o.context.eta_ids),
+                    phase='warmup', source='startup_centered_xbar', incumbent_eligible=False)
+                def select(point):
+                    selected = select_local(o, point)
+                    return select_grouped(o, point, selected) if grouped else selected
+                self.assertEqual(select(replace(candidate, source='startup_reference')), ())
+                cuts = select(candidate)
+                self.assertEqual(len(cuts), 1)
+                self.assertEqual(cuts[0].constant, 2. if grouped else 1.)
+                LShapedEvaluatorModel.mark_cuts_delivered(o, cuts)
+                self.assertEqual(select(candidate), ())  # Do not resend installed cuts.
+
     def test_feasibility_keeps_its_budget_and_incomplete_group_skips(self):
         for complete in (False, True):
             with self.subTest(complete=complete):

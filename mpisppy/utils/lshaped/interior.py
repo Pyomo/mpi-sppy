@@ -2,7 +2,7 @@
 # mpi-sppy: MPI-based Stochastic Programming in PYthon
 # Copyright (c) 2026. See COPYRIGHT.md and LICENSE.md.
 ###############################################################################
-"""Margin-QP / economic-LP startup search with distributed recourse certification.
+"""Margin/proximity QPs and economic LPs with distributed recourse certification.
 
 Temporary margin restrictions seek an interior reference, not a formal relative
 interior. Neither auxiliary solver objective is a global stochastic bound.
@@ -50,11 +50,15 @@ def _margin_slacks(descriptor):
     return slacks
 
 
-def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
+def propose_reference(data, xbar, options, remaining=None, *, proximity=None,
+                      center_xbar=False, margins=None):
     """Solve a continuous margin QP followed by a margin-restricted economic LP.
 
     With a complete proximity snapshot, the second solve minimizes squared
     physical-variable displacement instead of the economic objective.
+    With center_xbar, it minimizes displacement of first-stage variables only.
+    Saved margins skip the first QP and reproduce its restrictions after cuts
+    from a distributed evaluation have been installed on the ordinary master.
     Use a temporary block on the existing master and a separate solver. Legacy
     persistent interfaces rebuild that scratch instance between the two solves
     to avoid expensive individual deletions. All temporary model changes are
@@ -62,6 +66,7 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
     """
     started = time.monotonic()
     data.pop('proposed_snapshot', None)
+    data.pop('proposed_margins', None)
     descriptor, cache = data['descriptor'], data['cache']
     timings = {}
     diagnostics = dict(status='unavailable', method='qp', timings=timings)
@@ -88,7 +93,7 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
     expression, sense = objective.expr, objective.sense
     original_values = tuple(v.value for v in cache.variables)
     integers = [(v, v.domain, v.lb, v.ub) for v in cache.variables if v.is_integer()]
-    slacks = _margin_slacks(descriptor)
+    slacks = _margin_slacks(descriptor) if margins is None else [s for s, _ in margins]
     target = options.get('stabilization_target_distance', DEFAULTS['stabilization_target_distance'])
     tolerance = options.get('feasibility_tolerance', 1e-6)
     block = pyo.Block(concrete=True)
@@ -96,9 +101,10 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
     # Auxiliary shortfalls are fractions of the absolute target. A unit RHS
     # avoids QP feasibility routines dropping a 1e-5 margin during phase I.
     margin_scale = target if target > 0 else 1.
-    block.shortfall = pyo.Var(range(len(slacks)), domain=pyo.NonNegativeReals)
-    block.penalty_rows = pyo.Constraint(range(len(slacks)),
-        rule=lambda b, i: slacks[i]/margin_scale + b.shortfall[i] >= target/margin_scale)
+    if margins is None:
+        block.shortfall = pyo.Var(range(len(slacks)), domain=pyo.NonNegativeReals)
+        block.penalty_rows = pyo.Constraint(range(len(slacks)),
+            rule=lambda b, i: slacks[i]/margin_scale + b.shortfall[i] >= target/margin_scale)
     block.preserved_margins = pyo.ConstraintList()
 
     def solve(phase):
@@ -158,28 +164,46 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
         for variable, value in zip(descriptor.first_stage_variables.values(), xbar):
             if not variable.fixed:
                 variable.set_value(value, skip_validation=True)
-        objective.sense = pyo.minimize
-        penalty = pyo.quicksum(u*u for u in block.shortfall.values())
-        objective.set_value(penalty)
-        if persistent:
-            set_instance_retry(model, solver, instance_name)
-        timings['initial_setup'] = time.monotonic()-started
-        if not solve('margin QP'):
-            return None, diagnostics
-        phase = 'economic LP' if proximity is None else 'proximity QP'
+        if center_xbar:
+            # An eta appearing only in the economic objective can be absent
+            # from both QPs. Supply a bounded seed for the candidate payload;
+            # recourse certification, not this seed, supplies its true value.
+            for variable in descriptor.eta_variables.values():
+                if variable.value is None and not variable.fixed:
+                    value = max(0., variable.lb) if variable.lb is not None else 0.
+                    if variable.ub is not None:
+                        value = min(value, variable.ub)
+                    variable.set_value(value, skip_validation=True)
+        if margins is None:
+            objective.sense = pyo.minimize
+            penalty = pyo.quicksum(u*u for u in block.shortfall.values())
+            objective.set_value(penalty)
+            if persistent:
+                set_instance_retry(model, solver, instance_name)
+            timings['initial_setup'] = time.monotonic()-started
+            if not solve('margin QP'):
+                return None, diagnostics
+        phase = ('xbar proximity QP' if center_xbar else
+                 'economic LP' if proximity is None else 'proximity QP')
         global_toc(f'L-shaped {label}: preparing {phase}', True)
         transition_started = time.monotonic()
-        achieved = [float(pyo.value(slack)) for slack in slacks]
-        if not all(math.isfinite(value) for value in achieved):
-            raise RuntimeError('Nonfinite startup margin')
-        diagnostics.update(target_distance=target, margin_sides=len(slacks),
-            margin_shortfall_objective=margin_scale**2*float(pyo.value(penalty)))
+        if margins is None:
+            achieved = [float(pyo.value(slack)) for slack in slacks]
+            if not all(math.isfinite(value) for value in achieved):
+                raise RuntimeError('Nonfinite startup margin')
+            diagnostics['margin_shortfall_objective'] = margin_scale**2*float(pyo.value(penalty))
+            margins = tuple((slack, max(0., min(target, value)-tolerance))
+                            for slack, value in zip(slacks, achieved))
+        diagnostics.update(target_distance=target, margin_sides=len(slacks))
         # Give the next solve the feasibility-tolerance allowance of the first;
         # never relax original model rows or bounds.
-        for slack, value in zip(slacks, achieved):
-            block.preserved_margins.add(
-                slack/margin_scale >= max(0., min(target, value)-tolerance)/margin_scale)
-        if proximity is None:
+        for slack, lower in margins:
+            block.preserved_margins.add(slack/margin_scale >= lower/margin_scale)
+        if center_xbar:
+            objective.set_value(pyo.quicksum((v-value)**2 for v, value in
+                zip(descriptor.first_stage_variables.values(), xbar) if not v.fixed))
+            objective.sense = pyo.minimize
+        elif proximity is None:
             objective.set_value(expression)
             objective.sense = sense
         else:
@@ -189,8 +213,9 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
             objective.sense = pyo.minimize
         # The achieved margins replace the soft rows. Leaving now-costless
         # shortfalls in the second QP introduces unnecessary degeneracy.
-        block.del_component(block.penalty_rows)
-        block.del_component(block.shortfall)
+        if hasattr(block, 'penalty_rows'):
+            block.del_component(block.penalty_rows)
+            block.del_component(block.shortfall)
         timings['transition_model'] = time.monotonic()-transition_started
         setup_started = time.monotonic()
         if persistent:
@@ -205,7 +230,7 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
         # HiGHS' active-set QP initialization can discard tiny hard margins.
         # Prefer its newer IPM for the proximity QP, leaving the soft-margin
         # solve and all explicit user method choices unchanged.
-        if proximity is not None and name == 'highs' and solver.version()[:2] >= (1, 15):
+        if (proximity is not None or center_xbar) and name == 'highs' and solver.version()[:2] >= (1, 15):
             solver.options.setdefault('solver', 'ipm')
         if not solve(phase):
             return None, diagnostics
@@ -214,6 +239,8 @@ def propose_reference(data, xbar, options, remaining=None, *, proximity=None):
             return None, diagnostics
         values = tuple(float(v.value) for v in descriptor.first_stage_variables.values())
         data['proposed_snapshot'] = pyo.ComponentMap((v, float(v.value)) for v in cache.variables)
+        if center_xbar:
+            data['proposed_margins'] = margins
         diagnostics.update(status='master_feasible',
             minimum_margin=min((float(pyo.value(s)) for s in slacks), default=None),
             max_xbar_displacement=float(np.max(np.abs(np.asarray(values)-xbar), initial=0.)))
@@ -240,6 +267,8 @@ class ReferenceWarmup:
 
     Only one proposal is in flight. Its complete snapshot stays on the master,
     and becomes a stabilization reference only after same-point certification.
+    Centered-xbar proposals first supply cuts for the final economic search;
+    their achieved margins are saved between proposals on the restored master.
     """
 
     def __init__(self, owner):
@@ -247,6 +276,8 @@ class ReferenceWarmup:
         self.active = bool(owner.options.get('_reference_warmup', False))
         self.started = time.monotonic()
         self.method = owner.options.get('stabilization_initial_reference', 'none')
+        self.stage = 'centered_xbar' if self.method == 'qp' else 'xbar'
+        self.margins = None
         self.data = {}
         self.stats = dict(status='pending', method=self.method, rounds=0,
                           recourse_evaluations=0, feasibility_cuts=0, optimality_cuts=0,
@@ -267,6 +298,8 @@ class ReferenceWarmup:
         self.active = False
         self.stats.update(status=status, elapsed_seconds=time.monotonic()-self.started)
         self.data.pop('proposed_snapshot', None)
+        self.data.pop('proposed_margins', None)
+        self.margins = None
         detail = (f'{status}; ending warm-up' if not continuing else
                   'first reference certified; switching to regular L-shaped rounds'
                   if status == 'accepted' else
@@ -286,7 +319,9 @@ class ReferenceWarmup:
             return None
         xbar = anchor[0]
         if self.method == 'qp':
-            point, info = propose_reference(self.data, xbar, owner.options, remaining)
+            point, info = propose_reference(self.data, xbar, owner.options, remaining,
+                center_xbar=self.stage == 'centered_xbar', margins=self.margins)
+            self.margins = None
             self.stats['seconds'] += info.get('seconds', 0.)
             self.stats.update({k: v for k, v in info.items() if k != 'seconds'})
             if point is None:
@@ -313,8 +348,10 @@ class ReferenceWarmup:
                 owner.validation_cache.feasible(owner.options.get('feasibility_tolerance', 1e-6),
                                                 check_integrality=False))
         self.stats['rounds'] += 1
+        self.stats['stage'] = self.stage
         return MasterCandidate(candidate_id, tuple(point), etas, phase='warmup',
-            source='startup_reference', master_cost=cost, incumbent_eligible=False,
+            source='startup_centered_xbar' if self.stage == 'centered_xbar' else 'startup_reference',
+            master_cost=cost, incumbent_eligible=False,
             reference_eligible=eligible)
 
     def accept(self, candidate, cuts, statuses, *, continuing=True):
@@ -322,6 +359,17 @@ class ReferenceWarmup:
         self.stats['feasibility_cuts'] += sum(not cut.eta_coefficients for cut in cuts)
         self.stats['optimality_cuts'] += sum(bool(cut.eta_coefficients) for cut in cuts)
         feasible = all(status['status'] == 'optimal' for status in statuses)
+        if self.stage == 'centered_xbar' and feasible and candidate.reference_eligible:
+            if not continuing:
+                # The driver's shutdown supplies the actual termination reason.
+                return
+            self.margins = self.data.pop('proposed_margins')
+            self.data.pop('proposed_snapshot')
+            self.stage = 'economic'
+            self.stats['centered_xbar_rounds'] = self.stats['rounds']
+            global_toc('L-shaped warm-up: centered xbar evaluated; cuts installed; '
+                       'continuing with the margin-restricted economic LP', True)
+            return
         if feasible and candidate.reference_eligible:
             owner = self.owner
             costs = {status['scenario_id']: status['objective'] for status in statuses}

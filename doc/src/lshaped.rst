@@ -25,9 +25,9 @@ LP or MIP. Xpress, Gurobi, CPLEX and HiGHS interfaces are exercised in tests,
 but solver availability, licensing and performance remain environment-dependent.
 
 The default startup reference search requires the selected master solver
-(``root_solver``) to support continuous convex QPs. It uses that solver for a
-margin QP and a continuous economic LP; no Ipopt executable or fallback solver
-is used. Unsupported interfaces report an error. Set
+(``root_solver``) to support continuous convex QPs. It uses that solver for
+margin and xbar-proximity QPs followed by a continuous economic LP; no Ipopt
+executable or fallback solver is used. Unsupported interfaces report an error. Set
 ``--lshaped-stabilization-initial-reference none`` to skip reference search.
 
 Run this example from ``examples/farmer`` (or use your own importable model
@@ -372,16 +372,28 @@ statuses, cut counts and recourse times even with ``display_progress`` and
    Eta bounds and optimality cuts are excluded from the margin penalties because
    they describe cost, not policy feasibility.
 #. Preserve each achieved margin, capped at the target distance (with a
-   feasibility-tolerance allowance), and minimize the ordinary economic master
-   objective as an LP. The original constraints and bounds remain in force.
-#. Evaluate the common point in all recourse problems. Bank optimality and
-   feasibility cuts, including the final evaluation's cuts. If infeasible, add
-   the cuts to the reference master and rebuild the margins before repeating.
+   feasibility-tolerance allowance), and minimize squared first-stage distance
+   to the probability-weighted wait-and-see xbar. Master auxiliaries satisfy
+   the original constraints; there is no averaged auxiliary target.
+#. Evaluate this centered xbar in every recourse problem. Install its fresh
+   optimality cuts (even if not violated) and selected feasibility cuts. If
+   infeasible, rebuild the margins with the new cuts and repeat centering.
+#. With the centered-point cuts installed, minimize the ordinary economic
+   objective as an LP under the same preserved margins. The original constraints
+   and bounds remain in force. The margin QP is not repeated for this transition.
+#. Evaluate the economic point to certify the final warm-up reference, retaining
+   its cuts as before. If infeasible, rebuild margins with the new feasibility
+   cuts and retry the margin-QP/economic-LP search.
 
-The two master solves use ``root_solver`` and its configured options, including
+The centered evaluation uses source ``startup_centered_xbar``; the economic
+evaluation uses ``startup_reference``. The centered point supplies cuts only;
+it does not seed the moving reference average or enable heuristic search.
+Original model domains and objectives are restored between all proposals.
+
+These master solves use ``root_solver`` and its configured options, including
 iteration-zero option layers. Continuous convex QP support is required; there
-is no automatic fallback. For HiGHS 1.15 and later, the refresh proximity QP
-defaults to its interior-point method: its active-set initializer can discard
+is no automatic fallback. For HiGHS 1.15 and later, proximity QPs
+default to its interior-point method: its active-set initializer can discard
 tiny hard margins. An explicitly configured method takes precedence.
 Temporary margin rows, auxiliary variables, integer
 relaxations and objective changes are removed after each proposal. The
@@ -878,10 +890,13 @@ the source of the point, use the immutable context installed before
 * ``source`` identifies the evaluated point: ``stabilized_master``, ``master``
   (including raw-master checks and fallbacks), ``rens``, ``rins``,
   ``local_search``, or ``external`` for other policy-source labels. Startup uses
-  ``wait_and_see``, ``startup_wait_and_see``, and ``startup_reference``.
+  ``wait_and_see``, ``startup_wait_and_see``, ``startup_centered_xbar``, and
+  ``startup_reference``.
   Later common-reference repairs use ``reference_refresh``.
   The first two identify batches at scenario-specific wait-and-see policies;
-  ``startup_reference`` identifies a common policy. Each reference
+  ``startup_centered_xbar`` identifies the common centered policy supplying
+  pre-economic cuts; ``startup_reference`` identifies the common final-reference
+  policy. Each reference
   search round has a distinct evaluation ID.
 * ``phase`` is ``wait_and_see``, ``recourse``, or ``feasibility``. Ordinary and
   elastic solves retain the same evaluation ID, candidate ID, and source; only

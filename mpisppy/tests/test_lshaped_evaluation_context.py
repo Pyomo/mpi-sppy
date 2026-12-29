@@ -218,7 +218,8 @@ class TestEvaluationContext(unittest.TestCase):
         self.assertFalse(hasattr(model._mpisppy_data, 'lshaped_evaluation_context'))
 
     def test_reference_rounds_have_distinct_ids_and_shared_elastic_identity(self):
-        for phase, source in (('warmup', 'startup_reference'), ('reference_refresh', 'reference_refresh')):
+        for phase, source in (('warmup', 'startup_reference'), ('warmup', 'startup_centered_xbar'),
+                              ('reference_refresh', 'reference_refresh')):
             with self.subTest(source=source):
                 owner = initialized_owner()
                 owner.extobject.contexts.clear()

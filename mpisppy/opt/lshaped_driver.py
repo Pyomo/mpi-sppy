@@ -1151,14 +1151,16 @@ def hub_driver(hub):
                 results = tuple(r for group in hub.cylinder_comm.allgather(certificates) for r in group)
                 worker_times = None
             coordinator.certify(candidate, results)
+            # Centering supplies cuts for the economic warm-up solve. Keep
+            # that final economic point as the reference/heuristic gate.
             certified_reference = (candidate.reference_eligible
+                and candidate.source != 'startup_centered_xbar'
                 and all(r.status.value == 'optimal' for r in results))
             if certified_reference:
                 if not reference_ready and len(channels) > 1 and hub.global_rank == 0:
                     global_toc('L-shaped: first reference certified; enabling heuristic search', True)
                 reference_ready = True
-            if (average is not None and candidate.reference_eligible
-                    and all(r.status.value == 'optimal' for r in results)):
+            if average is not None and certified_reference:
                 # Native master solves validate original rows already; affine
                 # interpolation preserves them. Fractionality alone does not
                 # disqualify a relaxation reference. No new Pyomo model scan.
