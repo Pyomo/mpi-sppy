@@ -1088,6 +1088,11 @@ def hub_driver(hub):
                     coordinator.termination = 'optimal' if coordinator.gap_met() else termination
                 else:
                     raise LShapedProtocolError('Unexpected master control message')
+        # Poll and retain any newly certified bounds first, but do not start
+        # another candidate after expiration. All evaluators agree before
+        # branching into recourse collectives or the existing shutdown path.
+        if coordinator.termination is None and hub._on_leader(coordinator.expired):
+            coordinator.termination = 'time_limit'
         # Main work retains priority. Alternate ready heuristics so a fast
         # ordinary RENS stream cannot starve the additional search (or vice versa).
         order = [0, *range(next_heuristic, len(channels)), *range(1, next_heuristic)]

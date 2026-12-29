@@ -484,6 +484,40 @@ class TestSynchronousLShaped(unittest.TestCase):
         if MPI.COMM_WORLD.Get_rank() == 2:
             self.assertEqual(len(calls), 1)
 
+    def test_expired_ready_candidate_is_not_evaluated(self):
+        from mpisppy.cylinders.lshaped_transport import EvaluationHubProtocol
+
+        receive = EvaluationHubProtocol.receive_candidate
+        evaluate = LShapedEvaluatorModel.evaluate_local
+        for neighborhood in (False, True):
+            with self.subTest(neighborhood=neighborhood):
+                received, evaluated = [], []
+
+                def expire_on_receipt(channel):
+                    candidate = receive(channel)
+                    if candidate is not None:
+                        received.append(candidate.candidate_id)
+                        # Expire only once the full candidate is ready, so an
+                        # idle-hub deadline check cannot mask dispatch ordering.
+                        channel.opt.options['_solve_deadline'] = time.monotonic()-1.
+                    return candidate
+
+                def record_evaluation(owner, candidate, **kwargs):
+                    evaluated.append(candidate.candidate_id)
+                    return evaluate(owner, candidate, **kwargs)
+
+                with patch.object(EvaluationHubProtocol, 'receive_candidate', expire_on_receipt), \
+                     patch.object(LShapedEvaluatorModel, 'evaluate_local', record_evaluation):
+                    result = solve_lshaped(NAMES, scenario,
+                        self.options(stabilization_initial_reference='none',
+                                     neighborhood_master=neighborhood, payload_words=4))
+                any_received = any(MPI.COMM_WORLD.allgather(bool(received)))
+                self.assertEqual(result.termination, 'time_limit')
+                self.assertEqual(result.iterations, 0)
+                self.assertIsNone(result.first_stage)
+                self.assertEqual(evaluated, [])
+                self.assertTrue(any_received)
+
     def test_startup_cuts_precede_first_lp_solve_and_mip_transition(self):
         from mpisppy.tests.test_lshaped_startup import scenario as fractional_scenario
         from mpisppy.utils.lshaped.master import MasterSolverState
