@@ -309,7 +309,8 @@ class Amalgamator:
             solver_name = self.solver_name
             solver = pyo.SolverFactory(solver_name)
             if hasattr(self, "solver_options") and (self.solver_options is not None):
-                for option_key,option_value in self.solver_options.items():
+                for option_key,option_value in sputils.translate_solver_options(
+                        self.solver_options, solver_name).items():
                     solver.options[option_key] = option_value
             if self.verbose :
                 global_toc("Starting EF solve")
