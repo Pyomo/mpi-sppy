@@ -994,6 +994,7 @@ def _report_evaluation(hub, coordinator, candidate, results, cut_counts, worker_
 
 def hub_driver(hub):
     owner = hub.opt
+    incumbent_evaluator = owner.options.get('_incumbent_evaluation_link')
     coordinator = Coordinator(owner)
     progress = owner.options.get('display_progress', False)
     timing = owner.options.get('display_timing', False)
@@ -1043,6 +1044,8 @@ def hub_driver(hub):
     while True:
         # Poll the main channel first, then the heuristic channels. All hub
         # ranks agree on a complete candidate before entering any solve.
+        if incumbent_evaluator is not None:
+            incumbent_evaluator.progress()
         for i, channel in enumerate(channels):
             recipient(i)
             candidate = channel.receive_candidate()
@@ -1096,7 +1099,9 @@ def hub_driver(hub):
         # Main work retains priority. Alternate ready heuristics so a fast
         # ordinary RENS stream cannot starve the additional search (or vice versa).
         order = [0, *range(next_heuristic, len(channels)), *range(1, next_heuristic)]
-        i = next((j for j in order if pending[j] is not None and not stopping[j]), None)
+        i = next((j for j in order if pending[j] is not None and not stopping[j]
+                  and (incumbent_evaluator is None or incumbent_evaluator.ready(
+                      pending[j], hub.cylinder_comm))), None)
         if i:
             next_heuristic = i % (len(channels)-1) + 1
         if (i is not None and coordinator.termination is None
@@ -1129,20 +1134,25 @@ def hub_driver(hub):
             if candidate.candidate_id % len(channels) != i:
                 raise LShapedProtocolError('Candidate ID does not belong to its master')
             owner._lshaped_iteration = coordinator.iterations + (candidate.phase != 'incumbent')
+            remote = incumbent_evaluator is not None and candidate.phase == 'incumbent'
             if not i and candidate.phase != 'incumbent':
                 from mpisppy.utils.lshaped.pool_eviction import advance_pool_iteration
                 advance_pool_iteration(owner, owner._lshaped_iteration)
-            if getattr(owner, 'extensions', None) is not None:
+            if not remote and getattr(owner, 'extensions', None) is not None:
                 owner.extobject.pre_solve_loop()
             warmup_round = candidate.phase in ('warmup', 'reference_refresh')
             report_progress, report_timing = progress or warmup_round, timing or warmup_round
             if report_progress and hub.global_rank == 0:
+                action = 'processing completed incumbent evaluation' if remote else 'starting recourse evaluation'
                 global_toc(f'L-shaped evaluation {candidate.candidate_id} '
-                           f'({candidate.phase}, {candidate.source}): starting recourse evaluation', True)
+                           f'({candidate.phase}, {candidate.source}): {action}', True)
             started = time.perf_counter() if report_timing else None
-            local_results = owner.evaluate_local(candidate, save_solution=False)
-            seconds = time.perf_counter() - started if report_timing else None
-            if getattr(owner, 'extensions', None) is not None:
+            if remote:
+                local_results, seconds = incumbent_evaluator.take(candidate, owner)
+            else:
+                local_results = owner.evaluate_local(candidate, save_solution=False)
+                seconds = time.perf_counter() - started if report_timing else None
+            if not remote and getattr(owner, 'extensions', None) is not None:
                 owner.extobject.post_solve_loop()
             certificates = tuple(ScenarioCertificate(r.scenario_id, r.candidate_id, r.status, r.objective)
                                  for r in local_results)
@@ -1178,13 +1188,25 @@ def hub_driver(hub):
             if coordinator.incumbent_id == candidate.candidate_id:
                 retain_anchor(owner, candidate, results, coordinator.anchor_version)
                 objective = coordinator.upper if owner.is_minimizing else -coordinator.upper
-                owner.update_best_solution_if_improving(objective)
+                if remote:
+                    owner.best_solution_obj_val = objective
+                    owner._pending_replica_solution = True
+                    for scenario in owner.local_scenarios.values():
+                        scenario._mpisppy_data.best_solution_cache = None
+                        scenario._mpisppy_data.best_solution_inner_bound = None
+                else:
+                    owner._pending_replica_solution = False
+                    owner.update_best_solution_if_improving(objective)
+                    if incumbent_evaluator is not None:
+                        incumbent_evaluator.remote_winner = None
                 costs = {r.scenario_id: r.objective for r in results}
                 incumbent = replace(candidate, outer_bound=None, phase='incumbent',
                     eta_values=owner.context.aggregate_recourse_costs(costs),
                     screening_values=(), screening_eta_values=())
                 if len(channels) > 1:
                     references = [True] * len(channels)
+            if remote:
+                incumbent_evaluator.release(candidate, coordinator.incumbent_id == candidate.candidate_id)
             # Warm-up points seed stabilization only. Heuristic neighborhoods
             # use ordinary master solutions, without the margin restrictions.
             if (not i and candidate.phase not in ('incumbent', 'warmup', 'reference_refresh') and len(channels) > 1
@@ -1274,6 +1296,8 @@ def hub_driver(hub):
                 decisions[i].update(cut_update_id=candidate.candidate_id, retire_cut_ids=retire_ids)
         if coordinator.termination is None and hub._on_leader(coordinator.expired):
             coordinator.termination = 'time_limit'
+        if coordinator.termination is not None and incumbent_evaluator is not None:
+            incumbent_evaluator.stop()
         for i, channel in enumerate(channels):
             recipient(i)
             if coordinator.termination is not None and not stopping[i]:
@@ -1312,6 +1336,9 @@ def hub_driver(hub):
         _publish_bounds(hub, coordinator)
         hub.send_boundsout()
         if all(stopped) and all(drained):
+            if incumbent_evaluator is not None and not incumbent_evaluator.finish(owner, hub.cylinder_comm):
+                _pause()
+                continue
             if coordinator.gap_met():
                 coordinator.termination = 'optimal'
             hub.result = coordinator.as_dict()

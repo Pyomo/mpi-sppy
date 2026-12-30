@@ -235,6 +235,9 @@ class LShapedMasterBase(_ModelOwner):
         self.first_stage_solution_available = self.tree_solution_available = True
 
     def finalize_solution(self):
+        link = self.options.get('_incumbent_evaluation_link')
+        if link is not None:
+            link.close()
         self.load_best_solution()
         if (self.scenario_denouement is not None
                 and getattr(self, 'best_master_solution', None) is not None):
@@ -455,11 +458,13 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         }
         self._snapshot_names = None
 
-    def evaluate_local(self, candidate, save_solution=False):
+    def evaluate_local(self, candidate, save_solution=False, *, store_cuts=True):
         self.first_stage_solution_available = self.tree_solution_available = False
         candidate.validate(self.context)
         oracle = self.prepare()
-        with self._evaluation_context.scope(evaluation_source(candidate.source), candidate.candidate_id):
+        namespace = 'incumbent_runtime' if self.options.get('_incumbent_evaluation_replica') else 'runtime'
+        with self._evaluation_context.scope(evaluation_source(candidate.source), candidate.candidate_id,
+                                            namespace=namespace):
             evaluations = tuple(
                 oracle.evaluate_scenario(i, candidate.candidate_id, candidate.values,
                                          save_solution=save_solution, generate_cut=candidate.generate_cuts,
@@ -468,6 +473,20 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         if self._structure_dirty:
             self._cache_snapshot_variables()
             self._structure_dirty.clear()
+        if store_cuts:
+            self.record_evaluations(candidate, evaluations)
+        return evaluations
+
+    def record_evaluations(self, candidate, evaluations):
+        """Admit local or replica-generated rows to the authoritative cut pools."""
+        if {r.scenario_id for r in evaluations} != set(self.local_scenario_names) or len(
+                evaluations) != len(self.local_scenario_names):
+            raise ValueError('Evaluation results do not match local scenario ownership')
+        for result in evaluations:
+            if result.candidate_id != candidate.candidate_id or (result.cut is not None and (
+                    result.cut.scenario_id != result.scenario_id
+                    or result.cut.candidate_id != candidate.candidate_id)):
+                raise ValueError('Evaluation result does not match its candidate')
         if not hasattr(self, '_evaluation_ids'):
             self._evaluation_ids = []
         self._evaluation_ids.append(candidate.candidate_id)
@@ -478,7 +497,6 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
                 self._fresh_cut_ids.append((result.scenario_id, key))
                 if result.cut.eta_coefficients:
                     self.cut_pools[result.scenario_id].evaluation_rows[candidate.candidate_id] = key
-        return evaluations
 
     def select_recipient(self, recipient):
         """Switch only delivery metadata; scenario rows and solver models stay shared."""
@@ -560,7 +578,8 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
     @property
     def best_scenario_solutions(self):
         """Named convenience exports are materialized only when requested."""
-        if getattr(self, 'best_solution_obj_val', None) is None:
+        if (getattr(self, 'best_solution_obj_val', None) is None
+                or getattr(self, '_pending_replica_solution', False)):
             return {}
         if self._snapshot_names is None:
             self._snapshot_names = {name: tuple(str(ComponentUID(v)) for v in variables)
@@ -573,7 +592,8 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
 
     def load_best_solution(self):
         # SPBase's empty local loop alone cannot establish global certification.
-        if getattr(self, 'best_solution_obj_val', None) is None:
+        if (getattr(self, 'best_solution_obj_val', None) is None
+                or getattr(self, '_pending_replica_solution', False)):
             return False
         loaded = super().load_best_solution()
         if loaded:
@@ -591,13 +611,18 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         return loaded
 
     def solution_writer_for(self, winner_index):
-        return self if winner_index == 0 else None
+        return self if winner_index == 0 and not self.options.get('_incumbent_evaluation_replica', False) else None
 
     def prepare_solution_write(self, method):
         if not self.load_best_solution():
             raise RuntimeError('No certified L-shaped incumbent is available')
 
     def finalize_solution(self):
+        link = self.options.get('_incumbent_evaluation_link')
+        if link is not None:
+            link.close()
+        if self.options.get('_incumbent_evaluation_replica', False):
+            return
         if not self.load_best_solution():
             return
         from mpisppy.utils.lshaped.solution import restore_application_model

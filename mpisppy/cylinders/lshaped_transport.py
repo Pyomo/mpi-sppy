@@ -321,6 +321,9 @@ class LShapedTransportMixin:
                        if f != Field.LSHAPED_CONTROL]
             metadata = (busy or self._evaluation_busy, entries, messages.get(Field.LSHAPED_CONTROL))
         busy, entries, control = self.cylinder_comm.bcast(metadata, root=0)
+        link = self.opt.options.get('_incumbent_evaluation_link')
+        if link is not None and self.evaluation_receiver is not None:
+            busy = link.progress_sends() or busy
         result = {}
         for field_id, sequence, size in entries:
             field = Field(field_id)
@@ -467,6 +470,9 @@ class MasterSpokeProtocol(LShapedTransportMixin):
         self._on_leader(publish)
         self.current_candidate = candidate
         self._last_candidate_id = candidate.candidate_id
+        link = self.opt.options.get('_incumbent_evaluation_link')
+        if link is not None:
+            link.submit(candidate)
 
     def receive_evaluation(self):
         """Return (cuts, statuses) after the complete evaluation reply arrives.

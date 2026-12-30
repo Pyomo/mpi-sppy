@@ -425,6 +425,8 @@ def lshaped_options(cfg):
     automatic = validate_grouping_options(lshoptions)
     if automatic and cfg.get('lshaped_legacy', False):
         raise ValueError('Solution grouping is supported by the new L-shaped driver, not lshaped_legacy')
+    if lshoptions.get('incumbent_evaluator') and cfg.get('lshaped_legacy', False):
+        raise ValueError('The incumbent evaluator is supported by the new L-shaped driver, not lshaped_legacy')
 
     if lshoptions.get('cut_group_count') is not None:
         if lshoptions.get('cut_groups') is not None:

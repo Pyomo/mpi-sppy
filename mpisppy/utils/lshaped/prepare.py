@@ -292,26 +292,47 @@ def lshaped_cylinders(all_scenario_names, scenario_creator, options,
             heuristic = dict(spoke_class=cls, opt_class=LShapedNeighborhoodModel,
                              opt_kwargs={'options': {}}, spoke_kwargs={'options': {}}, rank_count=1)
             hub['required_spokes'].append(heuristic)
+    if options.get('incumbent_evaluator', False):
+        from mpisppy.cylinders.lshaped_incumbent import LShapedIncumbentSpoke
+        hub['required_spokes'].append(dict(spoke_class=LShapedIncumbentSpoke,
+            opt_class=LShapedEvaluatorModel, opt_kwargs={'options': {}}, spoke_kwargs={'options': {}}))
     return hub, list(hub['required_spokes'])
 
 
 def _prepare_lshaped_cylinders(hub, spokes, comm):
     """Materialize the final application-configured declarations collectively."""
     def configuration():
+        from mpisppy.cylinders.lshaped_incumbent import LShapedIncumbentSpoke
         enabled = hub['opt_kwargs']['options'].get('neighborhood_master', False)
         if not isinstance(enabled, bool):
             raise ValueError('neighborhood_master must be boolean')
         count = neighborhood_master_count(hub['opt_kwargs']['options'])
+        replica = hub['opt_kwargs']['options'].get('incumbent_evaluator', False)
+        if not isinstance(replica, bool):
+            raise ValueError('incumbent_evaluator must be boolean')
         classes = (LShapedMasterSpoke, LShapedNeighborhoodSpoke, LShapedExtraNeighborhoodSpoke)[:1+count]
+        if replica:
+            classes += (LShapedIncumbentSpoke,)
         if (tuple(s.get('spoke_class') for s in spokes) != classes
                 or hub.get("hub_class") is not LShapedCutHub):
             raise ValueError("L-shaped requires its cut hub, main master, and configured neighborhood spokes; "
                              "other additional spokes are not yet supported")
         if hub.get("opt_class") is not LShapedEvaluatorModel or spokes[0].get("opt_class") is not LShapedMasterModel:
             raise ValueError("L-shaped preparation requires its evaluator and master owner classes")
-        for declaration, ranks in ((hub, comm.Get_size()-len(spokes)), *((spoke, 1) for spoke in spokes)):
+        if replica and (spokes[-1].get('opt_class') is not LShapedEvaluatorModel
+                        or spokes[-1].get('opt_kwargs', {}).get('options')):
+            raise ValueError('Configure the incumbent evaluator through the hub options')
+        evaluator_ranks = comm.Get_size()-1-count
+        if replica and (evaluator_ranks < 2 or evaluator_ranks % 2):
+            raise ValueError('incumbent_evaluator requires two equally sized evaluator cylinders '
+                             'plus one rank per master')
+        hub_ranks = evaluator_ranks//2 if replica else evaluator_ranks
+        assignments = [(hub, hub_ranks), *((spoke, 1) for spoke in spokes[:1+count])]
+        if replica:
+            assignments.append((spokes[-1], hub_ranks))
+        for declaration, ranks in assignments:
             if declaration.get("rank_count", ranks) != ranks or declaration.get("rank_ratio", 1) != 1:
-                raise ValueError("L-shaped requires all but one ranks in the hub and exactly one master rank")
+                raise ValueError('L-shaped requires its evaluator rank allocation and exactly one rank per master')
             if "opt_object" in declaration:
                 raise ValueError("Deferred L-shaped preparation cannot adopt an existing opt_object")
         hub_args = dict(hub["opt_kwargs"])
@@ -320,6 +341,8 @@ def _prepare_lshaped_cylinders(hub, spokes, comm):
         options.update(master_args.pop("options", {}))
         if options.get('neighborhood_master', False) != enabled:
             raise ValueError('Set neighborhood_master on the hub factory, not as a master override')
+        if options.get('incumbent_evaluator', False) != replica:
+            raise ValueError('Set incumbent_evaluator on the hub factory, not as a master override')
         if neighborhood_master_count(options) != count:
             raise ValueError('Set neighborhood_master_count on the hub factory')
         validate_rens_widening_options(options)
@@ -327,7 +350,7 @@ def _prepare_lshaped_cylinders(hub, spokes, comm):
         if options.get('neighborhood_rens_widening', False) and not enabled:
             raise ValueError('RENS widening requires neighborhood_master=True')
         feedback_enabled = False
-        for declaration in spokes[1:]:
+        for declaration in spokes[1:1+count]:
             auxiliary = declaration.get('opt_kwargs', {}).get('options', {})
             if auxiliary.get('neighborhood_master', True) is not True:
                 raise ValueError('The neighborhood master cannot disable its own role')
@@ -351,7 +374,13 @@ def _prepare_lshaped_cylinders(hub, spokes, comm):
         return dict(hub_args, **master_args, options=options)
 
     args = configuration()
-    prepared_hub, prepared_spokes = _materialize_lshaped_cylinders(comm=comm, **args)
+    manifests = comm.allgather((tuple(args['all_scenario_names']), tuple(args.get('root_scenarios') or ()),
+                               args.get('run_id'), _options_manifest(args['options'])))
+    if any(manifest != manifests[0] for manifest in manifests[1:]):
+        raise ValueError('L-shaped scenario lists and solve options must agree across ranks')
+    materialize = (_materialize_incumbent_cylinders if args['options'].get('incumbent_evaluator')
+                   else _materialize_lshaped_cylinders)
+    prepared_hub, prepared_spokes = materialize(comm=comm, **args)
     for declaration, prepared, kwargs_key in ((hub, prepared_hub, "hub_kwargs"),
             *((declaration, prepared, "spoke_kwargs") for declaration, prepared in zip(spokes, prepared_spokes))):
         # Preserve application edits to communicator options as well as owner
@@ -367,6 +396,118 @@ def _prepare_lshaped_cylinders(hub, spokes, comm):
         declaration.update(prepared)
     hub.pop("prepare_cylinders", None)
     hub.pop("required_spokes", None)
+
+
+def _materialize_incumbent_cylinders(comm, **args):
+    """Construct scenario replicas concurrently; warm their solvers in the wheel.
+
+    Matching ownership avoids gathering recourse cuts or primal snapshots on
+    a leader. The second cylinder has no startup barrier for solver warm-up.
+    """
+    from mpisppy.cylinders.lshaped_incumbent import IncumbentEvaluationLink, LShapedIncumbentSpoke
+    from mpisppy.opt.lshaped_neighborhood import LShapedNeighborhoodModel
+
+    options = args['options']
+    masters = 1 + neighborhood_master_count(options)
+    workers = (comm.size-masters)//2
+    base = workers+masters
+    active = comm.rank < base
+    active_comm = comm.Split(0 if active else MPI.UNDEFINED, comm.rank)
+    replica_comm = comm.Split(0 if not active else MPI.UNDEFINED, comm.rank)
+    link = IncumbentEvaluationLink(comm.Dup(), workers, masters)
+    names = tuple(args['all_scenario_names'])
+    embedded = set(args.get('root_scenarios') or ())
+    decomposed = tuple(name for name in names if name not in embedded)
+    cache, replica_metadata = {}, {}
+    if active:
+        hub, spokes = _materialize_lshaped_cylinders(comm=active_comm, **args)
+        data = None
+        if comm.rank == 0:
+            common = hub['opt_kwargs']
+            opts = dict(common['options'])
+            for key in ('_solve_deadline', '_lp_deadline'):
+                opts.pop(key, None)
+            opts.pop('cfg', None)
+            data = (common['context'], common['run_id'], opts,
+                    hub['hub_kwargs'], spokes[0]['spoke_kwargs'])
+    else:
+        # No dependency on grouping or wait-and-see solutions for construction.
+        for i, name in enumerate(decomposed):
+            if i % workers == comm.rank-base:
+                model = args['scenario_creator'](name, **(args.get('scenario_creator_kwargs') or {}))
+                replica_metadata[name] = scenario_metadata(model, len(names),
+                    master_owns_first_stage_constraints=options.get('master_owns_first_stage_constraints', False))
+                cache[name] = model
+        data = None
+    context, run_id, resolved, hub_kwargs, spoke_kwargs = comm.bcast(data, root=0)
+    # Sampling after construction prevents the replica's slower construction
+    # from restarting an already-consumed part of the overall budget.
+    remaining = comm.bcast({k: max(0., hub['opt_object'].options[k]-time.monotonic())
+        for k in ('_solve_deadline', '_lp_deadline') if k in hub['opt_object'].options}
+        if comm.rank == 0 else None, root=0)
+    if 'cfg' in options:
+        resolved['cfg'] = options['cfg']
+    resolved.update({k: time.monotonic()+v for k, v in remaining.items()})
+    resolved['_incumbent_evaluation_link'] = link
+    # The startup point transfer is per owner, not an all-scenario gather.
+    pairs = comm.Split(comm.rank if comm.rank < workers else comm.rank-base
+                       if not active else MPI.UNDEFINED, comm.rank)
+    points = None
+    if comm.rank < workers:
+        startup = hub['opt_kwargs'].get('startup')
+        points = (getattr(startup[0], 'startup_scenario_values', {}) if startup is not None else {},
+                  {name: hub['opt_object']._scenario_metadata[name]
+                   for name in hub['opt_object'].local_scenario_names})
+    if pairs != MPI.COMM_NULL:
+        points, metadata = pairs.bcast(points, root=0)
+        pairs.Free()
+        if not active and metadata != replica_metadata:
+            raise ValueError('Incumbent evaluator scenario metadata differs from the hub')
+        if active:
+            del hub['opt_object']._scenario_metadata
+            if startup is not None:
+                del startup[0].startup_scenario_values
+    common = dict(all_scenario_names=names, context=context, run_id=run_id, options=resolved)
+    if active:
+        for declaration in (hub, *spokes):
+            declaration['opt_kwargs']['options']['_incumbent_evaluation_link'] = link
+            if 'opt_object' in declaration:
+                declaration['opt_object'].options['_incumbent_evaluation_link'] = link
+        active_comm.Free()
+    else:
+        hub = dict(hub_class=LShapedCutHub, opt_class=LShapedEvaluatorModel,
+            opt_kwargs=dict(common, subproblem_creator=None), hub_kwargs=hub_kwargs, rank_count=workers)
+        spokes = [dict(spoke_class=LShapedMasterSpoke, opt_class=LShapedMasterModel,
+            opt_kwargs=dict(common), spoke_kwargs=spoke_kwargs, rank_count=1)]
+        for cls in (LShapedNeighborhoodSpoke, LShapedExtraNeighborhoodSpoke)[:masters-1]:
+            spokes.append(dict(spoke_class=cls, opt_class=LShapedNeighborhoodModel,
+                opt_kwargs=dict(common), spoke_kwargs=spoke_kwargs, rank_count=1))
+    replica_options = dict(resolved, _incumbent_evaluation_replica=True,
+                           _lshaped_defer_presolve=True, _owned_scenario_names=decomposed)
+    if replica_options.get('solver_log_dir') is not None:
+        import os
+        replica_options['solver_log_dir'] = os.path.join(replica_options['solver_log_dir'], 'incumbent_evaluator')
+
+    def create_recourse(name, coordinates):
+        return split_recourse(cache[name], coordinates, master_owns_bounds=True,
+            master_bounds=context.first_stage_bounds,
+            master_owns_first_stage_constraints=replica_options['master_owns_first_stage_constraints'])
+
+    replica = dict(spoke_class=LShapedIncumbentSpoke, opt_class=LShapedEvaluatorModel,
+        opt_kwargs=dict(common, options=replica_options, subproblem_creator=create_recourse),
+        spoke_kwargs={'options': {}}, rank_count=workers)
+    if not active:
+        owner = LShapedEvaluatorModel(names, context, run_id, create_recourse,
+            options=replica_options, mpicomm=replica_comm, local_scenarios=cache,
+            extensions=args.get('extensions'), extension_kwargs=args.get('extension_kwargs'))
+        owner._replica_startup_values = points
+        owner._evaluation_context.local_namespace = f'incumbent:local:{replica_comm.rank}'
+        link.replica_comm = replica_comm
+        if owner.extensions is not None:
+            owner.extobject.pre_iter0()
+        replica['opt_object'] = owner
+    spokes.append(replica)
+    return hub, spokes
 
 
 def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options,
@@ -617,6 +758,8 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
     # SPBase's run clock includes the scenario construction that preparation
     # performs before constructing the owner. Both time budgets use this origin.
     owner.start_time = started
+    if options.get('incumbent_evaluator', False):
+        owner._scenario_metadata = local_metadata
     owner.scenario_denouement = scenario_denouement
     if owner.extensions is not None:
         owner.extobject.pre_iter0()

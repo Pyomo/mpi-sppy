@@ -20,6 +20,7 @@ DEFAULTS = {
     'cut_pool_age_limit': 30,
     'cut_pool_hash_digits': 8,
     'incumbent_mip_start': False,
+    'incumbent_evaluator': False,
     'complete_recourse': False,
     'master_owns_first_stage_constraints': False,
     'aggregation_batch_size': 8,

@@ -6,7 +6,8 @@ L-shaped decomposition
 The distributed L-shaped method supports linear two-stage stochastic programs
 with continuous recourse and continuous or integer first-stage variables. It
 automatically reserves one rank for the required master spoke; all remaining
-ranks generate cuts and evaluate incumbent solutions.
+ranks generate cuts and evaluate incumbent solutions. Optional heuristic masters
+and a dedicated incumbent evaluator can reserve additional cylinders.
 
 Scenarios must have one active linear objective and one scenario-tree node
 named ``ROOT``, with the same ordered nonanticipative variable schema and
@@ -46,6 +47,60 @@ requiring at least three ranks in total. For three scenarios, use five ranks
 to keep one scenario per hub rank with both masters. Selecting a neighborhood
 strategy or its solver options alone does not enable it. Other spoke flags
 (such as ``--xhatlshaped``) are rejected on this path before model construction.
+
+Add ``--lshaped-incumbent-evaluator`` to run incumbent evaluations on a separate
+cylinder. This is off by default. With it enabled, the rank count must be
+``2 * E + M``, where ``E >= 1`` is the number of ranks in each evaluator cylinder
+and ``M`` is the total number of singleton masters. For example, 12 ranks in
+each evaluator plus the main and one neighborhood master require 26 ranks.
+The two evaluator cylinders use matching scenario ownership and each holds a
+full distributed copy of the recourse models and solver state. The option
+does not itself enable a neighborhood master.
+
+Dedicated incumbent evaluation (opt-in)
+--------------------------------------
+
+``--lshaped-incumbent-evaluator`` (Python ``incumbent_evaluator=True``) assigns
+raw-master, imported-policy, and RENS/RINS candidate evaluations to the extra
+cylinder. The cut hub keeps main LP/MIP separation, warm-up, and reference
+refresh. The incumbent cylinder serves ready producers in round-robin order;
+it can work while the hub is solving recourse. Master request sequencing stays
+the same: the main master still waits for its raw-point evaluation before
+submitting the next separation candidate, while overlapping a master solve.
+
+Scenario construction overlaps main preparation. Once the main wait-and-see
+points are available, the extra cylinder prepares its own recourse solvers and
+evaluates those scenario-local points while the main cylinder starts reference
+warm-up. These distinct points initialize solver state; they do not certify an
+incumbent. The extra cylinder uses ``sp_solver`` and its options, with solver
+logs in the ``incumbent_evaluator`` subdirectory when logging is enabled.
+Solver-option layers advance with this cylinder's own candidate evaluations.
+Its ``local_diagnostics['incumbent_evaluator']`` reports the evaluation count,
+recourse solve time, warm-up time, and last retained candidate ID on each rank.
+Extensions run independently on both sets of scenario models, with the same
+evaluation context and solve lifecycle. Each replica must construct the same
+scenario and variable schema; independent row generation is supported, but
+replica-specific variable creation is not supported for final solution transfer.
+
+When a neighborhood master is enabled, it may solve its own unrestricted
+economic LP and start RENS before the first stabilization reference is certified.
+The centered warm-up point is not used as a RENS reference. This early search
+is enabled only with the dedicated evaluator.
+
+The hub remains the sole authority for incumbent certification, global bounds,
+cut admission, aggregation, and delivery. Completed replica evaluations wait
+for the hub to process them; they are not certified from partial scenario
+results. Generated cuts enter the shared hub pools. The replica keeps candidate
+primal snapshots until acceptance is decided and retains the best accepted
+snapshot across later solves. At shutdown, only the final winning replica
+snapshot transfers to the matching hub owners for the standard solution writers.
+During a run, a replica-held primal is not available through the hub's local
+solution cache until this final transfer.
+
+Both cylinders stop taking new candidates at the overall deadline. Solves and
+candidate evaluations already underway finish, and shutdown drains their
+messages. The ordinary shared-evaluator configuration is unchanged when the
+option is absent.
 
 Python API and explicit masters
 -------------------------------

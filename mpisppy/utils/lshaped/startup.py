@@ -239,6 +239,9 @@ def initialize(comm, cache, metadata, context, options, split_recourse,
     decomposed = tuple(name for name in context.scenario_names if name not in embedded)
     # Scenario-local policies are not a common certified reference.
     oracle.startup_lp_anchor = (xbar, None)
+    if options.get('incumbent_evaluator', False):
+        oracle.startup_scenario_values = {name: values for name, (_, values) in summaries.items()
+                                        if name not in embedded}
     oracle.set_scenarios(decomposed)
     local_models, cuts = {}, []
     bootstrap_keys = {"baseline": {}, "wait_and_see": {}}

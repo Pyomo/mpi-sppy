@@ -96,6 +96,7 @@ LSHAPED_OPTIONS = (
     ("complete_recourse", "Assert complete recourse; error instead of generating feasibility cuts", bool, LSHAPED_DEFAULTS["complete_recourse"]),
     ("master_owns_first_stage_constraints", "Assert all masters enforce every scenario first-stage constraint; omit unchanged original rows from recourse", bool, LSHAPED_DEFAULTS["master_owns_first_stage_constraints"]),
     ("neighborhood_master", "Add a single-rank incumbent search master", bool, False),
+    ("incumbent_evaluator", "Add a dedicated incumbent-evaluation cylinder with the same number of ranks as the cut hub", bool, LSHAPED_DEFAULTS['incumbent_evaluator']),
     ("neighborhood_master_count", "Number of single-rank incumbent search masters when enabled", pyofig.In([1, 2]), LSHAPED_DEFAULTS["neighborhood_master_count"]),
     ("neighborhood_strategy", "Secondary search: rotation or LP-reference RENS/RINS", pyofig.In(["rotation", "rens", "rens_rins", "rens_then_rins"]), LSHAPED_DEFAULTS["neighborhood_strategy"]),
     ("neighborhood_lp_refresh_interval", "Feedback rounds before refreshing a changed secondary LP", pyofig.PositiveInt, 5),

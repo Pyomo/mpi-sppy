@@ -260,6 +260,7 @@ class TestScenarioCutPool(unittest.TestCase):
             return ScenarioEvaluation('a', candidate_id, EvaluationStatus.OPTIMAL, 'optimal', cut, 10.)
         owner.prepare = lambda: SimpleNamespace(evaluate_scenario=evaluate_scenario)
         owner.evaluate_local = lambda candidate, **kwargs: LShapedEvaluatorModel.evaluate_local(owner, candidate, **kwargs)
+        owner.record_evaluations = lambda candidate, results: LShapedEvaluatorModel.record_evaluations(owner, candidate, results)
         owner.select_cuts = lambda candidate: LShapedEvaluatorModel.select_cuts(owner, candidate)
         owner.update_best_solution_if_improving = lambda objective: setattr(
             owner, 'best_scenario_solutions', {'a': {'y': pyo.value(model.y)}})

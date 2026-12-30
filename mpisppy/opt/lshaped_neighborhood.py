@@ -357,23 +357,32 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
             return None
         if time.monotonic() >= self.options.get('_solve_deadline', math.inf):
             return None
+        state = self.prepare_solver()
+        # Apply controls before the bootstrap LP as well as later LP refreshes.
+        state.current_solver_options['mipgap'] = self.options.get('neighborhood_mipgap', .05)
+        limit = self.options.get('neighborhood_time_limit')
+        if limit is not None:
+            state.current_solver_options['time_limit'] = limit
         lp_mode = (point.phase == 'lp' if point is not None else
                    self.options.get('lp_max_iter', DEFAULTS['lp_max_iter']) != 0 and self.options.get('lp_time_limit') != 0)
         relaxation = self.uses_relaxation_search
         if relaxation and self._main_mip_mode:
             lp_mode = False
-        if lp_mode and point is None:
-            # An imported incumbent alone cannot define an LP RENS neighborhood.
-            self.neighborhood_exhausted = True
-            return None
+        if point is None and (lp_mode or (
+                self.options.get('incumbent_evaluator', False) and not relaxation)):
+            if not self.options.get('incumbent_evaluator', False):
+                # An imported incumbent alone cannot define an LP RENS neighborhood.
+                self.neighborhood_exhausted = True
+                return None
+            # Independent economic LP, never the centered warm-up solution.
+            # This can seed RENS while the hub certifies its first reference.
+            from types import SimpleNamespace
+            if self._lp_reference is None or self._lp_dirty:
+                if not self._refresh_lp(None):
+                    return None
+            point = SimpleNamespace(phase='lp', values=self._lp_reference,
+                                    candidate_id=-self._lp_version)
         use_incumbent = incumbent is not None and not lp_mode
-        state = self.prepare_solver()
-        # Shared solve controls also apply to explicit LP refreshes. Preserve
-        # the configured solver-option layers and thread caps.
-        state.current_solver_options['mipgap'] = self.options.get('neighborhood_mipgap', .05)
-        limit = self.options.get('neighborhood_time_limit')
-        if limit is not None:
-            state.current_solver_options['time_limit'] = limit
         bounds = self._relaxation_bounds(point, incumbent, lp_mode) if relaxation else None
         if relaxation and bounds is None:
             return None
@@ -499,8 +508,9 @@ def neighborhood_driver(master):
             version = master.reference_version
             if owner.accept_reference(*master.reference):
                 attempts = 0
-        bootstrap = (owner.options.get('neighborhood_strategy', DEFAULTS['neighborhood_strategy']) != 'rotation'
-                     and owner._main_mip_mode)
+        bootstrap = (owner.options.get('incumbent_evaluator', False) or
+                     (owner.options.get('neighborhood_strategy', DEFAULTS['neighborhood_strategy']) != 'rotation'
+                      and owner._main_mip_mode))
         if ((not bootstrap and (master.reference is None or all(point is None for point in master.reference)))
                 or (budget is not None and attempts >= budget)
                 or time.monotonic() >= owner.options.get('_solve_deadline', math.inf)):
