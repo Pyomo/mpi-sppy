@@ -97,6 +97,8 @@ public:
   // Marks the last solution as the start for the next MIP solve.
   void exportModel(const std::string fname) override;  // .mps or .lp suffix
   bool setStartAtCurrent() override;
+  void setStarts(const std::vector<std::vector<double>>& starts) override;
+  bool setOptionByName(const std::string& name, const std::string& value) override;
 
 protected:
   // Pointers, so that a move keeps the address the callback was given.

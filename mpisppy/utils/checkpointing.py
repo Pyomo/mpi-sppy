@@ -167,7 +167,11 @@ NON_STRUCTURAL_CFG_KEYS = frozenset({
     "lagrangian", "xhatshuffle", "xhatxbar", "xhatlshaped", "fwph",
     "subgradient", "ph_primal_hub", "ph_dual", "relaxed_ph",
     "ph_xfeas_spoke", "lagranger", "xhatlooper", "xhatspecific",
-    "slammax", "slammin", "certified_outer_bound",
+    "slammax", "slammin", "certified_outer_bound", "lagrangian_dispatch",
+    # How that spoke's solves are spread over its ranks.
+    "dispatch_simultaneous_solves", "dispatch_models_in_memory",
+    "dispatch_pod_size", "dispatch_mip_starts_kept",
+    "dispatch_node_local_dir", "dispatch_kill_check_seconds",
     # This hub heuristic runs only after the checkpointed PH iterations.
     "final_xhat",
     # The certified spoke's cushion only loosens the bound that spoke

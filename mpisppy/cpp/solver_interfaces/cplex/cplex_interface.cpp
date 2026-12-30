@@ -53,6 +53,8 @@ CPLEXInterface::CPLEXInterface(const std::string& scenarioName,
     throw;
   }
 
+  if (objective.getSense() == IloObjective::Maximize) refuseMaximization();
+
   // Set up persistent logging (or silence)
   if (!logFileName.empty()) {
     logStream_ = std::make_unique<std::ofstream>(logFileName, std::ios::out | std::ios::app);
@@ -445,8 +447,18 @@ void CPLEXInterface::interruptSolve() {
   }
 }
 
+namespace {
+// Frees an array when it goes out of scope.  Concert keeps an array until its
+// environment ends, and here that is as long as the model.
+struct EndArray {
+  IloNumArray& array;
+  ~EndArray() { array.end(); }
+};
+}  // namespace
+
 std::vector<double> CPLEXInterface::copyEntireSolution() const {
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   cplex.getValues(vals, vars);
   std::vector<double> returnVector(vals.getSize());
   for (IloInt i = 0; i < vals.getSize(); ++i) {
@@ -462,6 +474,7 @@ void CPLEXInterface::extractNonantSolution(std::vector<double>& nonantSolution) 
     throw std::runtime_error("bad call to extractNonantSolution");
   }
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   cplex.getValues(vals, vars);
   int j = 0;
   for (const auto& [nd, indexList] : nonantIndexes) {
@@ -481,6 +494,7 @@ void CPLEXInterface::extractNodeSolution(const std::string nodeName,
     throw std::runtime_error("bad call to extractNodeSolution");
   }
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   cplex.getValues(vals, vars);
   int j = 0;
   for (const auto& i : nI) {
@@ -494,6 +508,7 @@ bool CPLEXInterface::setStartAtCurrent() {
     return false;
   }
   IloNumArray vals(env);
+  const EndArray endVals{vals};
   try {
     cplex.getValues(vals, vars);
     cplex.addMIPStart(vars, vals, IloCplex::MIPStartAuto, "fromCurrent");
@@ -574,4 +589,41 @@ void CPLEXInterface::updateNonantLinearObjective() {
   }
   nonantVars.end();  // the array, not the variables in it
   coefs.end();
+}
+
+void CPLEXInterface::setStarts(const std::vector<std::vector<double>>& starts) {
+  if (starts.empty() || !cplex.isMIP()) return;
+  for (const std::vector<double>& start : starts) {
+    if (static_cast<IloInt>(start.size()) != vars.getSize()) {
+      throw std::invalid_argument("CPLEX setStarts: wrong number of values");
+    }
+    IloNumArray values(env, vars.getSize());
+    for (IloInt i = 0; i < vars.getSize(); ++i) values[i] = start[static_cast<size_t>(i)];
+    try {
+      cplex.addMIPStart(vars, values);
+    } catch (const IloException& e) {
+      std::cerr << "Warning: CPLEX took no start for '" << scenarioName << "': "
+                << e.getMessage() << std::endl;
+    }
+    values.end();
+  }
+}
+
+// Pyomo's names for the parameters.  Concert has no lookup by name.
+bool CPLEXInterface::setOptionByName(const std::string& name, const std::string& value) {
+  try {
+    if (name == "mip_tolerances_mipgap") {
+      cplex.setParam(IloCplex::Param::MIP::Tolerances::MIPGap, optionNumber(name, value));
+    } else if (name == "timelimit") {
+      cplex.setParam(IloCplex::Param::TimeLimit, optionNumber(name, value));
+    } else if (name == "threads") {
+      cplex.setParam(IloCplex::Param::Threads, optionInt(name, value));
+    } else {
+      return false;
+    }
+  } catch (const IloException& e) {
+    throw std::invalid_argument("CPLEX parameter " + name + "=" + value + ": " +
+                                e.getMessage());
+  }
+  return true;
 }

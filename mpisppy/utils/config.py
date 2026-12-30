@@ -1365,6 +1365,74 @@ class Config(pyofig.ConfigDict):
                            default=False)
 
 
+    def dispatch_args(self):
+        """Options of the C++ dispatcher (mpisppy_dispatch) for cylinders other
+        than the FW-APH hub; see doc/src/dispatch.rst."""
+
+        self.add_to_config('dispatch_simultaneous_solves',
+                           description="subproblems each rank of a dispatched cylinder "
+                                       "solves at once, each in its own thread "
+                                       "(default 1)",
+                           domain=pyofig.PositiveInt,
+                           default=1)
+
+        self.add_to_config('dispatch_models_in_memory',
+                           description="solver models each rank of a dispatched cylinder "
+                                       "keeps in memory, at least "
+                                       "--dispatch-simultaneous-solves; the others are "
+                                       "read from their MPS files for each solve "
+                                       "(default 0: all of the rank's own subproblems, "
+                                       "and one more per simultaneous solve)",
+                           domain=pyofig.NonNegativeInt,
+                           default=0)
+
+        self.add_to_config('dispatch_pod_size',
+                           description="ranks that share one list of subproblems, before "
+                                       "taking work from others (default 0: the ranks on "
+                                       "a compute node)",
+                           domain=pyofig.NonNegativeInt,
+                           default=0)
+
+        self.add_to_config('dispatch_mip_starts_kept',
+                           description="earlier solutions kept for each subproblem, to "
+                                       "start its next solve from (default 1)",
+                           domain=pyofig.NonNegativeInt,
+                           default=1)
+
+        self.add_to_config('dispatch_node_local_dir',
+                           description="directory that each compute node has to itself; "
+                                       "if given, the MPS files are copied there at "
+                                       "startup and read from there",
+                           domain=str,
+                           default=None)
+
+        self.add_to_config('dispatch_kill_check_seconds',
+                           description="how often a dispatched cylinder checks, while it "
+                                       "solves, whether the hub has ended the run "
+                                       "(default 1.0)",
+                           domain=pyofig.PositiveFloat,
+                           default=1.0)
+
+
+    def dispatch_lagrangian_args(self):
+
+        self.add_to_config('lagrangian_dispatch',
+                           description="have a Lagrangian outer bound spoke whose solves "
+                                       "are done in C++ from MPS files, on whichever of "
+                                       "its ranks is free (needs the optional compiled "
+                                       "module mpisppy_dispatch and "
+                                       "--mps-files-directory)",
+                           domain=bool,
+                           default=False)
+
+        self.add_to_config('lagrangian_dispatch_rank_ratio',
+                           description="MPI ranks for the lagrangian_dispatch spoke "
+                                       "relative to the hub (flexible rank "
+                                       "assignments; default 1.0 = equal)",
+                           domain=float,
+                           default=1.0)
+
+
     def certified_outer_bound_args(self):
 
         self.add_to_config('certified_outer_bound',

@@ -501,6 +501,18 @@ else
     echo "=== SKIPPED: FW-APH hub tests (aphfw_cpp not built) ==="
 fi
 
+# ---------- Lagrangian spoke that solves in C++ (--lagrangian-dispatch) ----------
+# Also in CI's aphfw-highs job.  The solver must be the one that
+# mpisppy_dispatch was built for.
+if has_module mpisppy_dispatch; then
+    run_phase "test_dispatch_lagrangian (spawns mpiexec)" \
+        env MPISPPY_APHFW_TEST_SOLVER="${MPISPPY_APHFW_TEST_SOLVER:-$SOLVER}" \
+        coverage run --rcfile=.coveragerc -m pytest mpisppy/tests/test_dispatch_lagrangian.py -v
+else
+    echo ""
+    echo "=== SKIPPED: Lagrangian dispatch tests (mpisppy_dispatch not built) ==="
+fi
+
 # ---------- Combine and report ----------
 
 echo ""

@@ -98,6 +98,10 @@ XpressInterface::XpressInterface(const std::string& scenarioName,
     xprsCheck(XPRSreadprob(prob_, mpsFileName.c_str(), ""),
               "XPRSreadprob");
 
+    double sense = 1.0;
+    xprsCheck(XPRSgetdblattrib(prob_, XPRS_OBJSENSE, &sense), "XPRSgetdblattrib(OBJSENSE)");
+    if (sense == XPRS_OBJ_MAXIMIZE) refuseMaximization();
+
     // Get number of variables
     xprsCheck(XPRSgetintattrib(prob_, XPRS_COLS, &numVars),
               "XPRSgetintattrib(COLS)");
@@ -746,4 +750,35 @@ void XpressInterface::clearModel() {
   varNames_.clear();
   solution_.clear();
   isMIP_ = false;
+}
+
+void XpressInterface::setStarts(const std::vector<std::vector<double>>& starts) {
+  if (!isMIP_) return;
+  for (const std::vector<double>& start : starts) {
+    if (static_cast<int>(start.size()) != numVars) {
+      throw std::invalid_argument("Xpress setStarts: wrong number of values");
+    }
+    XPRSaddmipsol(prob_, numVars, start.data(), nullptr, nullptr);
+  }
+}
+
+bool XpressInterface::setOptionByName(const std::string& name, const std::string& value) {
+  const std::string what = "Xpress control " + name + "=" + value;
+  int id = 0, type = XPRS_TYPE_NOTDEFINED;
+  if (XPRSgetcontrolinfo(prob_, name.c_str(), &id, &type) != 0 ||
+      type == XPRS_TYPE_NOTDEFINED) {
+    throw std::invalid_argument(what + ": there is no such control");
+  }
+  int ret = 0;
+  if (type == XPRS_TYPE_INT) {
+    ret = XPRSsetintcontrol(prob_, id, optionInt(name, value));
+  } else if (type == XPRS_TYPE_INT64) {
+    ret = XPRSsetintcontrol64(prob_, id, optionInt(name, value));
+  } else if (type == XPRS_TYPE_DOUBLE) {
+    ret = XPRSsetdblcontrol(prob_, id, optionNumber(name, value));
+  } else {
+    ret = XPRSsetstrcontrol(prob_, id, value.c_str());
+  }
+  xprsCheck(ret, what.c_str());
+  return true;
 }

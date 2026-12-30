@@ -17,6 +17,7 @@
 #include "groupController.hpp"
 #include "scenario.hpp"
 #include "config/config.hpp"
+#include "utils/mpi4py_comm.hpp"
 #include "utils/timer.hpp"
 #include "CLI11.hpp"
 
@@ -29,28 +30,6 @@
 #include <unordered_map>
 
 namespace py = pybind11;
-
-// Convert a Python mpi4py communicator handle to MPI_Comm.
-// mpi4py._handleof(comm) returns an integer: the address of the
-// ompi_communicator_t for Open MPI, where MPI_Comm is a pointer, or the
-// integer handle itself for MPICH and its derivatives, where MPI_Comm is an
-// int.  The cast has to match.
-template <typename Comm>
-static Comm handle_to_comm(std::uintptr_t handle)
-{
-    if constexpr (std::is_pointer_v<Comm>)
-        return reinterpret_cast<Comm>(handle);
-    else
-        return static_cast<Comm>(handle);
-}
-
-static MPI_Comm py_comm_to_mpi(py::handle py_comm)
-{
-    py::module_ mpi4py = py::module_::import("mpi4py.MPI");
-    py::object handle = mpi4py.attr("_handleof")(py_comm);
-    return handle_to_comm<MPI_Comm>(handle.cast<std::uintptr_t>());
-}
-
 
 // Wrapper class that owns the FWAPH controller and manages its lifecycle
 class APHFWLibrary {

@@ -89,6 +89,9 @@ class Facts:
     # one governs the decomposition and the other the EF, and conflating them
     # let an EF-only override choose the PH solver.
     user_ef_solver_name: str | None = None
+    # The solver mpisppy_dispatch was built for, if the user set
+    # --lagrangian-dispatch and the module imports.
+    dispatch_solver: str | None = None
     num_cores: int | None = None     # best effort; may be None
     memory_gb: float | None = None   # best effort; may be None
     under_slurm: bool = False
@@ -171,7 +174,7 @@ class Decision:
 SPOKE_FLAGS = frozenset({
     "--lagrangian", "--fwph", "--ph-dual", "--ph-xfeas-spoke", "--relaxed-ph",
     "--subgradient", "--reduced-costs", "--xhatshuffle", "--xhatxbar",
-    "--xhatlshaped", "--certified-outer-bound",
+    "--xhatlshaped", "--certified-outer-bound", "--lagrangian-dispatch",
 })
 # The order build_spoke_list appends spokes in, which is the order
 # WheelSpinner sees them. apportion_ranks breaks largest-remainder ties by
@@ -181,9 +184,10 @@ SPOKE_FLAGS = frozenset({
 # assembles from this tuple so there is one declaration of the order.
 SPOKE_BUILD_ORDER = (
     # --certified-outer-bound sits where build_spoke_list appended it before the
-    # order moved here: right after --lagrangian.
-    "--fwph", "--lagrangian", "--certified-outer-bound", "--ph-dual",
-    "--relaxed-ph", "--subgradient", "--xhatshuffle", "--xhatxbar",
+    # order moved here: after --lagrangian.
+    "--fwph", "--lagrangian", "--lagrangian-dispatch",
+    "--certified-outer-bound", "--ph-dual", "--relaxed-ph",
+    "--subgradient", "--xhatshuffle", "--xhatxbar",
     "--reduced-costs", "--xhatlshaped", "--ph-xfeas-spoke",
 )
 
@@ -376,6 +380,28 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     if d.chosen_solver is not None:
         choose("--solver-name", d.chosen_solver,
                f"decomposition solver ({d.chosen_solver})")
+    # --lagrangian-dispatch can use only the solver its module was built for. A
+    # user who named a solver keeps it: the spoke refuses a wrong one.
+    built_for = facts.dispatch_solver
+    if ("--lagrangian-dispatch" in facts.user_flags and built_for
+            and "--solver-name" not in facts.user_flags
+            and built_for not in (d.chosen_solver or "")):
+        # A name Pyomo can use, if there is one, since --lagrangian reads the
+        # same option.
+        name = _first_available(
+            [s for s in sp["preference_order"] if built_for in s],
+            facts.available_solvers)
+        if (name is None and "--lagrangian" in facts.user_flags
+                and "--lagrangian-solver-name" not in facts.user_flags):
+            # --lagrangian would fail at its first solve. Without the option,
+            # the dispatch spoke refuses the run's solver before the run starts.
+            d.notes.append(
+                f"--lagrangian-solver-name: WARNING: not set. mpisppy_dispatch "
+                f"was built for {built_for}, which --lagrangian cannot use here "
+                f"because Pyomo has no {built_for} solver available")
+        else:
+            choose("--lagrangian-solver-name", name or built_for,
+                   f"mpisppy_dispatch was built for {built_for}")
     # Linearizing the PH prox helps only when the quadratic part IS the prox.
     # Both lists name solvers that cannot take a quadratic objective on some
     # class of model, so both get the same class test: if the MODEL's own
@@ -450,6 +476,12 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     # the strength of ranks an off-ladder spoke had already taken, leaving
     # cylinders below min_ranks_per_cylinder.
     user_spokes = facts.user_flags & SPOKE_FLAGS
+    # --lagrangian-dispatch gives a Lagrangian bound, as --lagrangian does, so it takes
+    # that rung's place in the roster.
+    if "--lagrangian-dispatch" in user_spokes:
+        need["outer"] = max(0, need.get("outer", 0) - 1)
+        all_rungs = [r for r in all_rungs
+                     if r["flag"] != "--lagrangian" or r["flag"] in user_spokes]
     ladder_flags = {r["flag"] for r in all_rungs}
     off_ladder = user_spokes - ladder_flags
     chosen = []
@@ -685,6 +717,12 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     bs = policy["bundle_sizing"]
     if not have_profile:        # have_profile computed in the EF-gate step above
         d.notes.append("bundling: minus tier (no size profile); running unbundled")
+    elif "--lagrangian-dispatch" in facts.user_flags:
+        d.notes.append("bundling: --lagrangian-dispatch cannot bundle during a "
+                       "run; " + ("kept user's --scenarios-per-bundle, which it "
+                                  "will refuse"
+                                  if "--scenarios-per-bundle" in facts.user_flags
+                                  else "running unbundled"))
     elif facts.num_scens >= bs["min_scens_to_consider_bundling"]:
         b_min = max(d.intra_ranks,
                     bs["min_bundles_per_intra_rank"] * d.intra_ranks)
@@ -776,6 +814,7 @@ _PROBLEM_CLASS = {
 # Flags that only mean something on the decomposition path, so they have to go
 # if a late gate sends the run to the EF after they were already chosen.
 _DECOMPOSITION_ONLY_ARGS = frozenset({"--solver-name",
+                                      "--lagrangian-solver-name",
                                       "--linearize-proximal-terms"})
 
 
@@ -1421,6 +1460,16 @@ def verify_instantiation(module, cfg) -> dict:
     return _size_profile(model)
 
 
+def _dispatch_solver() -> str | None:
+    """The solver mpisppy_dispatch was built for, or None if it does not import
+    (the spoke then says how to build it)."""
+    try:
+        import mpisppy_dispatch
+    except ImportError:
+        return None
+    return mpisppy_dispatch.solver_name
+
+
 def gather_facts(module, cfg, effort: str, policy: dict) -> Facts:
     """Assemble Facts from the environment, the model module, and cfg. The
     `effort` tier sets how deep we look: minus reads structure only; base/plus
@@ -1469,6 +1518,8 @@ def gather_facts(module, cfg, effort: str, policy: dict) -> Facts:
         # EF_solver_name over separately, after the EF is chosen.
         user_solver_name=cfg.get("solver_name"),
         user_ef_solver_name=cfg.get("EF_solver_name"),
+        dispatch_solver=(_dispatch_solver()
+                         if "--lagrangian-dispatch" in user_flags else None),
         num_cores=os.cpu_count(),
         under_slurm=("SLURM_JOB_ID" in os.environ),
         user_flags=user_flags,

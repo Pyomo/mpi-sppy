@@ -75,6 +75,7 @@ MPI is used.
    stoch_admmWrapper.rst
    aph.rst
    aphfw.rst
+   dispatch.rst
    flexible_ranks.rst
    nompi4py.rst
    secretmenu.rst

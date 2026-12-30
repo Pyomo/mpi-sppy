@@ -27,6 +27,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -407,6 +408,80 @@ TEST_F(LinearUpdate, StartAtCurrentGivesTheMIPAnIncumbent) {
   const objAndBnd r = solver->solve();
   EXPECT_TRUE(solver->lastSolveHasIncumbent());
   EXPECT_TRUE(std::isfinite(r.obj)) << r.obj;
+}
+
+// The same, with the start taken from another object's solution, as for a model
+// that was read again: here only setStarts can have given it.
+TEST_F(LinearUpdate, StartsFromSavedSolutionsGiveTheMIPAnIncumbent) {
+  auto first = built({0.0, 0.0}, "split");
+  first->solve();
+  const std::vector<double> saved = first->copyEntireSolution();
+
+  W[0] = 1.0;
+  auto second = load("split");
+  second->attach_W(W);
+  second->set_WOn(true);
+  second->fullObjectiveRebuild();
+  second->stopAtRoot();
+  second->setAcceptLimitStops(true);
+  second->setStarts({});  // none is no error
+  second->setStarts({saved, saved});
+  const objAndBnd r = second->solve();
+  EXPECT_TRUE(second->lastSolveHasIncumbent());
+  EXPECT_TRUE(std::isfinite(r.obj)) << r.obj;
+  EXPECT_THROW(second->setStarts({{1.0}}), std::invalid_argument);
+}
+
+// A time limit is for each solve, not for all those of one object together.
+TEST_F(LinearUpdate, TimeLimitStartsOverAtEachSolve) {
+  auto solver = built({0.0, 0.0, 0.0}, "cover_lp");
+#if defined(USE_GUROBI)
+  solver->setOptionByName("TimeLimit", "1");
+#elif defined(USE_HIGHS)
+  solver->setOptionByName("time_limit", "0.05");
+#else
+  solver->setOptionByName("timelimit", "1");
+#endif
+  solver->setAcceptLimitStops(true);
+  const auto start = std::chrono::steady_clock::now();
+  for (int k = 0; std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1500);
+       ++k) {
+    W[0] = k % 5;
+    solver->updateNonantLinearObjective();
+    solver->solve();
+    ASSERT_EQ(solver->lastSolveEnd(), SolveEnd::optimal) << "solve " << k;
+  }
+}
+
+TEST(SolverLayer, OptionsByName) {
+  auto solver = load("knapsack");
+#if defined(USE_GUROBI)
+  const char *gap = "MIPGap", *limit = "TimeLimit", *threads = "Threads";
+#elif defined(USE_CPLEX)
+  const char *gap = "mip_tolerances_mipgap", *limit = "timelimit", *threads = "threads";
+#elif defined(USE_XPRESS)
+  const char *gap = "miprelstop", *limit = "timelimit", *threads = "threads";
+#else
+  const char *gap = "mip_rel_gap", *limit = "time_limit", *threads = "threads";
+#endif
+  EXPECT_TRUE(solver->setOptionByName(gap, "0.01"));
+  EXPECT_TRUE(solver->setOptionByName(threads, "1"));
+#if defined(USE_CPLEX)
+  EXPECT_FALSE(solver->setOptionByName("no_such_option", "1"));
+#else
+  EXPECT_THROW(solver->setOptionByName("no_such_option", "1"), std::invalid_argument);
+#endif
+  EXPECT_THROW(solver->setOptionByName(gap, "abc"), std::exception);
+#if defined(USE_XPRESS)
+  // what mpi-sppy's mipgap and time_limit become for Xpress
+  for (const char* name : {"miprelcutoff", "mipaddcutoff", "maxtime"}) {
+    EXPECT_TRUE(solver->setOptionByName(name, "0.0")) << name;
+  }
+#endif
+  // That a limit takes effect is tested in dispatch/tests/test_solver_slot.cpp.
+  EXPECT_TRUE(solver->setOptionByName(limit, "100"));
+  solver->solve();
+  EXPECT_EQ(solver->lastSolveEnd(), SolveEnd::optimal);
 }
 
 // Changing W and calling the update gives what a full rebuild at that W

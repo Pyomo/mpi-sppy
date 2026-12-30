@@ -70,21 +70,15 @@ def _scenario_model_path(directory, sname):
         f"No scenario model file for '{sname}' in {directory} "
         f"(looked for {', '.join(sname + e for e in _SCENARIO_EXTS)})")
 
-def scenario_creator(sname, cfg=None):
-    """ Load the model from an mps file
+def attach_tree_from_json(model, jsonPath, nonants_by_name):
+    """ Give model the probability and tree nodes in a {scenario}_nonants.json file.
 
     Args:
-        scenario_name (str):
-            Name of the scenario to construct.
-        cfg (Pyomo config object): options
+        model (Pyomo ConcreteModel): the scenario
+        jsonPath (str): the file
+        nonants_by_name (function): given a node's list of nonant names, as
+            they are in the file, returns the model's Vars in the same order
     """
-
-    sharedPath = os.path.join(cfg.mps_files_directory, sname)
-    modelPath = _scenario_model_path(cfg.mps_files_directory, sname)
-    model = mps_reader.read_mps_and_create_pyomo_model(modelPath)
-
-    # now read the JSON file and attach the tree information.
-    jsonPath = sharedPath + "_nonants.json"
     with open(jsonPath) as f:
         jsonDict = json.load(f)
     try:
@@ -98,9 +92,7 @@ def scenario_creator(sname, cfg=None):
     assert "ROOT" in treeDict, f'"ROOT" must be top node in {jsonPath}'
     for ndn in treeDict:
         cp = treeDict[ndn]["condProb"]
-        nonants = [model.\
-                   find_component(var_name.replace('(','_').replace(')','_'))
-                   for var_name in treeDict[ndn]["nonAnts"]]
+        nonants = nonants_by_name(treeDict[ndn]["nonAnts"])
         assert parent_ndn == sputils.parent_ndn(ndn),\
             f"bad node names or parent order in {jsonPath} detected at {ndn}"
         treeNodes.append(scenario_tree.\
@@ -119,6 +111,26 @@ def scenario_creator(sname, cfg=None):
 
     model._mpisppy_probability = scenProb
     model._mpisppy_node_list = treeNodes
+
+
+def scenario_creator(sname, cfg=None):
+    """ Load the model from an mps file
+
+    Args:
+        scenario_name (str):
+            Name of the scenario to construct.
+        cfg (Pyomo config object): options
+    """
+
+    sharedPath = os.path.join(cfg.mps_files_directory, sname)
+    modelPath = _scenario_model_path(cfg.mps_files_directory, sname)
+    model = mps_reader.read_mps_and_create_pyomo_model(modelPath)
+
+    # now read the JSON file and attach the tree information.
+    attach_tree_from_json(
+        model, sharedPath + "_nonants.json",
+        lambda names: [model.find_component(n.replace('(','_').replace(')','_'))
+                       for n in names])
 
     # Optional {scenario}_rho.csv: stash its path for this module's _rho_setter
     # to read later (a private handshake within mps_module). Like

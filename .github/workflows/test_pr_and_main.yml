@@ -1965,6 +1965,10 @@ jobs:
       - name: setup the program
         run: |
           pip install -e ".[test]"
+          # Lets a step that sets COVERAGE_PROCESS_START measure the Python
+          # processes its tests launch. A step that does not set it is
+          # unaffected.
+          python -c "import pathlib, site; pathlib.Path(site.getsitepackages()[0], 'coverage_startup.pth').write_text('import coverage; coverage.process_startup()\\n')"
 
       - name: Build aphfw_cpp for HiGHS
         run: |
@@ -1987,6 +1991,13 @@ jobs:
         run: |
           coverage run $COV_ARGS -m pytest -v -rs mpisppy/tests/test_aphfw_hub.py
 
+      - name: Test the Lagrangian spoke that solves in C++
+        env:
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage
+          COVERAGE_PROCESS_START: ${{ github.workspace }}/.coveragerc
+        run: |
+          coverage run $COV_ARGS -m pytest -v -rs mpisppy/tests/test_dispatch_lagrangian.py
+
       - name: Upload coverage data
         if: always()
         uses: actions/upload-artifact@v4
@@ -2004,6 +2015,7 @@ jobs:
               --gcov-executable "$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcov" \
               --filter 'mpisppy/cpp/' \
               --exclude 'mpisppy/cpp/aphfw/tests/' \
+              --exclude 'mpisppy/cpp/dispatch/tests/' \
               --exclude 'mpisppy/cpp/solver_interfaces/tests/' \
               --exclude '.*/CLI11\.hpp' --exclude '.*/json\.hpp' \
               --cobertura coverage-cpp.xml \

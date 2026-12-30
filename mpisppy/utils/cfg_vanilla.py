@@ -1339,6 +1339,82 @@ def lagrangian_spoke(
     return lagrangian_spoke
 
 
+# lagrangian_args options that only the --lagrangian spoke reads.
+_LAGRANGIAN_PYTHON_ONLY = (
+    "lagrangian_starting_mipgap", "lagrangian_mipgaps_json",
+    "lagrangian_try_jensens_first",
+)
+
+
+def dispatch_lagrangian_spoke(
+    cfg,
+    scenario_creator,
+    scenario_denouement,
+    all_scenario_names,
+    all_nodenames=None,
+):
+    """Spoke dict for --lagrangian-dispatch.
+
+    scenario_creator and scenario_denouement are taken, so that callers can
+    pass the same beans as for other spokes, but not used: the spoke's
+    scenarios are made from the nonant JSON files.
+    """
+    from mpisppy.cylinders.dispatch_lagrangian_bounder import (
+        DispatchLagrangianOuterBound,
+        check_dispatch_files,
+        import_mpisppy_dispatch,
+        skeleton_creator,
+    )
+    files_dir = cfg.get("mps_files_directory")
+    if not files_dir:
+        raise RuntimeError("--lagrangian-dispatch reads its subproblems from MPS "
+                           "files, so it needs --mps-files-directory")
+    if cfg.get("scenarios_per_bundle") is not None:
+        raise RuntimeError(
+            "--lagrangian-dispatch cannot be used with --scenarios-per-bundle: "
+            "the spoke needs MPS files of the bundles. Write them first, with "
+            "--scenarios-per-bundle and --write-scenario-lp-mps-files-dir, and "
+            "then run without it, with that directory as --mps-files-directory "
+            "and with --turn-off-names-check.")
+    if cfg.get("cvar"):
+        raise RuntimeError(
+            "--lagrangian-dispatch cannot be used with --cvar: the spoke solves "
+            "the MPS files as they are. Write them with --cvar and "
+            "--write-scenario-lp-mps-files-dir, and then run from them without "
+            "--cvar.")
+    if not cfg.get("lagrangian"):
+        for name in _LAGRANGIAN_PYTHON_ONLY:
+            if cfg.get(name):
+                raise RuntimeError(f"--{name.replace('_', '-')} is used only by "
+                                   "--lagrangian, not by --lagrangian-dispatch")
+    check_dispatch_files(files_dir, all_scenario_names)
+
+    spoke_dict = _PHBase_spoke_foundation(
+        DispatchLagrangianOuterBound,
+        cfg,
+        skeleton_creator,
+        None,
+        all_scenario_names,
+        scenario_creator_kwargs={"files_dir": files_dir},
+        all_nodenames=all_nodenames,
+    )
+    apply_solver_specs("lagrangian", spoke_dict, cfg)
+    options = spoke_dict["opt_kwargs"]["options"]
+    import_mpisppy_dispatch(options["solver_name"])  # fail before the run starts
+    # The skeletons have no constraints to presolve.
+    options["presolve"] = False
+    options["dispatch_options"] = {
+        "files_dir": files_dir,
+        "kill_check_seconds": cfg.dispatch_kill_check_seconds,
+        "simultaneous_solves": cfg.dispatch_simultaneous_solves,
+        "models_in_memory": cfg.dispatch_models_in_memory,
+        "pod_size": cfg.dispatch_pod_size,
+        "mip_starts_kept": cfg.dispatch_mip_starts_kept,
+        "node_local_dir": cfg.dispatch_node_local_dir or "",
+    }
+    return spoke_dict
+
+
 def certified_outer_bound_spoke(
     cfg,
     scenario_creator,

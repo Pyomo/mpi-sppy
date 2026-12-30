@@ -6,12 +6,13 @@
 # All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
 # full copyright and license information.
 ###############################################################################
-# Standalone build of the aphfw_cpp Python module (FW-APH hub for mpi-sppy).
+# Standalone build of mpi-sppy's compiled Python modules: aphfw_cpp (the FW-APH
+# hub) and mpisppy_dispatch (a dispatcher for cylinders other than that hub).
 #
-# By default it builds just the module and the static libraries it links,
+# By default it builds just the modules and the static libraries they link,
 # which is what pip builds. With -DAPHFW_BUILD_TESTS=ON it also builds the
-# standalone driver main_aph_<solver> and the C++ tests in aphfw/tests/,
-# which ctest then runs:
+# standalone driver main_aph_<solver> and the C++ tests (the tests/
+# directories), which ctest then runs:
 #
 #   cmake -S mpisppy/cpp -B build -DUSE_GUROBI=ON -DGUROBI_HOME=... \
 #         -DCMAKE_CXX_COMPILER=mpicxx -Dpybind11_DIR=... -DAPHFW_BUILD_TESTS=ON
@@ -49,7 +50,7 @@ option(APHFW_BUILD_TESTS "Build the standalone driver and the C++ tests" OFF)
 if(APHFW_BUILD_TESTS)
     # here, not in aphfw/: ctest looks for its test file in the build root
     enable_testing()
-    # GoogleTest, for the tests in solver_interfaces/tests/ and aphfw/tests/
+    # GoogleTest, for the tests in the tests/ directories
     include(FetchContent)
     FetchContent_Declare(
       googletest
@@ -63,3 +64,4 @@ endif()
 add_subdirectory(utils)
 add_subdirectory(solver_interfaces)
 add_subdirectory(aphfw)
+add_subdirectory(dispatch)

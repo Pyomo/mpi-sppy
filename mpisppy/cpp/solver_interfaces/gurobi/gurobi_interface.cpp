@@ -60,6 +60,7 @@ void GurobiInterface::loadModel() {
     std::cerr << "An unexpected error occurred during model construction or optimization." << std::endl;
     throw;
   }
+  if (model->get(GRB_IntAttr_ModelSense) == GRB_MAXIMIZE) refuseMaximization();
   // get the full, original cost vector using the original vars before we clear
   fullC.assign(numVars, 0.0);
   for (int i = 0; i < numVars; i++) {
@@ -724,4 +725,29 @@ std::string gurobiExprToString(GRBQuadExpr expr) {
     }
 
     return out.str();
+}
+
+void GurobiInterface::setStarts(const std::vector<std::vector<double>>& starts) {
+  if (starts.empty() || model->get(GRB_IntAttr_IsMIP) == 0) return;
+  model->set(GRB_IntAttr_NumStart, static_cast<int>(starts.size()));
+  model->update();
+  for (size_t k = 0; k < starts.size(); ++k) {
+    if (static_cast<int>(starts[k].size()) != numVars) {
+      throw std::invalid_argument("Gurobi setStarts: wrong number of values");
+    }
+    model->set(GRB_IntParam_StartNumber, static_cast<int>(k));
+    model->set(GRB_DoubleAttr_Start, vars, starts[k].data(), numVars);
+    model->update();
+  }
+  model->set(GRB_IntParam_StartNumber, 0);
+}
+
+bool GurobiInterface::setOptionByName(const std::string& name, const std::string& value) {
+  try {
+    model->set(name, value);
+  } catch (const GRBException& e) {
+    throw std::invalid_argument("Gurobi parameter " + name + "=" + value + ": " +
+                                e.getMessage());
+  }
+  return true;
 }

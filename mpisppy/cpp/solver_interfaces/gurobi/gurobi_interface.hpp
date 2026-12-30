@@ -115,6 +115,8 @@ public:
   // Algorithmic data is all declared at the parent level
 
   bool setStartAtCurrent() override; 
+  void setStarts(const std::vector<std::vector<double>>& starts) override;
+  bool setOptionByName(const std::string& name, const std::string& value) override;
   void exportModel(const std::string fname) override {  // have an mps file name suffix
     model->write(fname.c_str());
   }

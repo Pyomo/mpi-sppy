@@ -127,6 +127,8 @@ def add_decomp_args(cfg):
     cfg.fwph_args()
     cfg.aphfw_args()
     cfg.lagrangian_args()
+    cfg.dispatch_args()
+    cfg.dispatch_lagrangian_args()
     cfg.certified_outer_bound_args()
     cfg.subgradient_bounder_args()
     cfg.xhatshuffle_args()

@@ -73,6 +73,8 @@ public:
 
   void exportModel(const std::string fname) override;
   bool setStartAtCurrent() override;
+  void setStarts(const std::vector<std::vector<double>>& starts) override;
+  bool setOptionByName(const std::string& name, const std::string& value) override;
 
 protected:
   // Xpress problem handle

@@ -6,9 +6,10 @@
 # All rights reserved. Please see the files COPYRIGHT.md and LICENSE.md for
 # full copyright and license information.
 ###############################################################################
-# pip build of the aphfw_cpp module, the compiled FW-APH hub for mpi-sppy.
+# pip build of mpi-sppy's compiled modules: aphfw_cpp, the FW-APH hub, and
+# mpisppy_dispatch, a dispatcher for cylinders other than the FW-APH hub.
 #
-# In mpi-sppy this directory is mpisppy/cpp, and the module is optional:
+# In mpi-sppy this directory is mpisppy/cpp, and the modules are optional:
 # mpi-sppy's own install compiles nothing.  python -m mpisppy.cpp.build
 # builds and installs it with checks; the raw form names the solver and its
 # home, e.g. for Gurobi:
@@ -44,5 +45,5 @@ dependencies = []
 minimum-version = "0.10"
 cmake.version = ">=3.16"
 cmake.build-type = "Release"
-# The wheel holds only the extension module; there is no Python package.
+# The wheel holds only the extension modules; there is no Python package.
 wheel.packages = []

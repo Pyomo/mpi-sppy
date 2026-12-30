@@ -250,18 +250,20 @@ def check_install():
                          + res.stderr.strip())
     path, solver = res.stdout.splitlines()[-2:]
     print(f"aphfw_cpp installed at {path}, built for {solver}")
-    ours, theirs = _loaded_libmpi("aphfw_cpp"), _loaded_libmpi("mpi4py.MPI")
-    if ours is None or theirs is None:
-        print("(not Linux: did not check that aphfw_cpp and mpi4py share "
-              "one MPI library)")
-    elif ours != theirs:
-        raise BuildError(
-            f"aphfw_cpp loads {', '.join(sorted(ours)) or 'no libmpi'} but "
-            f"mpi4py loads {', '.join(sorted(theirs)) or 'no libmpi'}.  The "
-            "two must share one MPI; rebuild with --cxx set to the mpicxx of "
-            "the MPI that mpi4py uses.")
-    else:
-        print(f"aphfw_cpp and mpi4py both load {', '.join(sorted(ours))}")
+    theirs = _loaded_libmpi("mpi4py.MPI")
+    for module in ("aphfw_cpp", "mpisppy_dispatch"):
+        ours = _loaded_libmpi(module)
+        if ours is None or theirs is None:
+            print(f"(not Linux: did not check that {module} and mpi4py share "
+                  "one MPI library)")
+        elif ours != theirs:
+            raise BuildError(
+                f"{module} loads {', '.join(sorted(ours)) or 'no libmpi'} but "
+                f"mpi4py loads {', '.join(sorted(theirs)) or 'no libmpi'}.  The "
+                "two must share one MPI; rebuild with --cxx set to the mpicxx "
+                "of the MPI that mpi4py uses.")
+        else:
+            print(f"{module} and mpi4py both load {', '.join(sorted(ours))}")
 
 
 def main(argv=None):

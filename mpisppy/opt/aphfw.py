@@ -34,9 +34,11 @@ logger = logging.getLogger(__name__)
 _APHFW_SRC = os.path.join(os.path.dirname(mpisppy.__file__), "cpp")
 
 
-def _build_help(src_dir=_APHFW_SRC):
-    """How to build aphfw_cpp from here, which depends on how mpi-sppy got here."""
-    msg = ("The aphfw hub (--aphfw-hub) needs the compiled aphfw_cpp module, "
+def _build_help(src_dir=_APHFW_SRC, user="The aphfw hub (--aphfw-hub)",
+                module="aphfw_cpp"):
+    """How to build the compiled modules from here, which depends on how
+    mpi-sppy got here."""
+    msg = (f"{user} needs the compiled {module} module, "
            "which a normal mpi-sppy install does not build. ")
     if not os.path.isfile(os.path.join(src_dir, "pyproject.toml")):
         return msg + (
