@@ -903,8 +903,8 @@ class TestOffLadderSpokesAreInTheRankModel(unittest.TestCase):
         self.assertIn("--xhatshuffle", both.rank_split)
 
     @staticmethod
-    def _dispatch_args(flags, built_for, available, **facts):
-        facts = ootb.Facts("mps", 6, set(available), 1000, effort="base",
+    def _dispatch_args(flags, built_for, available, num_ranks=6, **facts):
+        facts = ootb.Facts("mps", num_ranks, set(available), 1000, effort="base",
                            vars_int=50, vars_cont=50, nonants_total=20,
                            nonants_int=10, model_degree="linear",
                            user_flags=set(flags), dispatch_solver=built_for, **facts)
@@ -917,7 +917,12 @@ class TestOffLadderSpokesAreInTheRankModel(unittest.TestCase):
                       self._dispatch_args(["--lagrangian"], None, ["gurobi"])[0])
         args, d = self._dispatch_args(["--lagrangian-dispatch"], "gurobi", ["gurobi"])
         self.assertNotIn("--scenarios-per-bundle", args)
-        self.assertTrue(any(n.startswith("bundling:") for n in d.notes))
+        note, = [n for n in d.notes if n.startswith("bundling:")]
+        self.assertIn("running unbundled", note)
+        _, d = self._dispatch_args(
+            ["--lagrangian-dispatch", "--scenarios-per-bundle"], "gurobi", ["gurobi"])
+        note, = [n for n in d.notes if n.startswith("bundling:")]
+        self.assertNotIn("running unbundled", note)
 
     def test_lagrangian_dispatch_gets_the_solver_of_its_module(self):
         flag = "--lagrangian-solver-name"
@@ -937,6 +942,36 @@ class TestOffLadderSpokesAreInTheRankModel(unittest.TestCase):
         self.assertNotIn(flag, self._dispatch_args(
             dispatch + ["--solver-name"], "cplex", ["gurobi"],
             user_solver_name="gurobi")[0])
+
+    def test_lagrangian_dispatch_solver_with_the_lagrangian_spoke(self):
+        # --lagrangian reads the same option, and needs a solver Pyomo has
+        flag = "--lagrangian-solver-name"
+        both = ["--lagrangian-dispatch", "--lagrangian"]
+        args, d = self._dispatch_args(both, "cplex", ["gurobi"])
+        self.assertNotIn(flag, args)
+        self.assertTrue(any(n.startswith(f"{flag}: WARNING") for n in d.notes))
+        args, _ = self._dispatch_args(both, "highs", ["gurobi", "appsi_highs"])
+        self.assertEqual(args[flag], "appsi_highs")
+        # the user named one
+        _, d = self._dispatch_args(both + [flag], "cplex", ["gurobi"])
+        self.assertFalse(any(n.startswith(f"{flag}: WARNING") for n in d.notes))
+
+    def test_late_ef_fallback_drops_the_dispatch_solver(self):
+        flag = "--lagrangian-solver-name"
+        rho = ["--grad-rho", "--eval-at-xhat"]
+        for spokes, ranks in ((["--lagrangian-dispatch"], 2),
+                              (["--lagrangian-dispatch", "--lagrangian"], 3)):
+            with self.subTest(spokes=spokes):
+                # with a rank for the xhat spoke there is no switch to the EF
+                _, d = self._dispatch_args(spokes + rho, "cplex", ["gurobi"],
+                                           num_ranks=ranks + 1)
+                self.assertFalse(d.run_ef)
+                self.assertTrue(any(n.startswith(flag) for n in d.notes))
+                args, d = self._dispatch_args(spokes + rho, "cplex", ["gurobi"],
+                                              num_ranks=ranks)
+                self.assertTrue(d.run_ef)
+                self.assertNotIn(flag, args)
+                self.assertFalse(any(n.startswith(flag) for n in d.notes))
 
     def test_off_ladder_spoke_gets_the_default_ratio(self):
         off = sorted(ootb.SPOKE_FLAGS - _ladder_flags())[0]

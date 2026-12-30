@@ -390,9 +390,18 @@ def recommend(facts: Facts, policy: dict) -> Decision:
         # same option.
         name = _first_available(
             [s for s in sp["preference_order"] if built_for in s],
-            facts.available_solvers) or built_for
-        choose("--lagrangian-solver-name", name,
-               f"mpisppy_dispatch was built for {built_for}")
+            facts.available_solvers)
+        if (name is None and "--lagrangian" in facts.user_flags
+                and "--lagrangian-solver-name" not in facts.user_flags):
+            # --lagrangian would fail at its first solve. Without the option,
+            # the dispatch spoke refuses the run's solver before the run starts.
+            d.notes.append(
+                f"--lagrangian-solver-name: WARNING: not set. mpisppy_dispatch "
+                f"was built for {built_for}, which --lagrangian cannot use here "
+                f"because Pyomo has no {built_for} solver available")
+        else:
+            choose("--lagrangian-solver-name", name or built_for,
+                   f"mpisppy_dispatch was built for {built_for}")
     # Linearizing the PH prox helps only when the quadratic part IS the prox.
     # Both lists name solvers that cannot take a quadratic objective on some
     # class of model, so both get the same class test: if the MODEL's own
@@ -710,7 +719,10 @@ def recommend(facts: Facts, policy: dict) -> Decision:
         d.notes.append("bundling: minus tier (no size profile); running unbundled")
     elif "--lagrangian-dispatch" in facts.user_flags:
         d.notes.append("bundling: --lagrangian-dispatch cannot bundle during a "
-                       "run; running unbundled")
+                       "run; " + ("kept user's --scenarios-per-bundle, which it "
+                                  "will refuse"
+                                  if "--scenarios-per-bundle" in facts.user_flags
+                                  else "running unbundled"))
     elif facts.num_scens >= bs["min_scens_to_consider_bundling"]:
         b_min = max(d.intra_ranks,
                     bs["min_bundles_per_intra_rank"] * d.intra_ranks)
