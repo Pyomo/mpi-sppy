@@ -2,6 +2,8 @@
 
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -34,6 +36,81 @@ def empty_spoke(link):
 
 
 class TestIncumbentPolling(unittest.TestCase):
+    def test_stop_is_sent_once_directly_to_every_replica(self):
+        comm = Mock(spec=['rank', 'isend'])
+        comm.rank = 0
+        link = IncumbentEvaluationLink(comm, 3, 2)
+        link.stop()
+        link.stop()
+        self.assertEqual([call.kwargs for call in comm.isend.call_args_list],
+                         [dict(dest=rank, tag=CONTROL) for rank in (5, 6, 7)])
+        self.assertTrue(all(call.args == (('stop',),) for call in comm.isend.call_args_list))
+
+    def test_warmup_local_queues_are_independent_and_allow_empty_ranks(self):
+        for counts in ((2, 2), (2, 0), (0, 2)):
+            with self.subTest(counts=counts):
+                finished = Barrier(2)
+                second_started = Event()
+                stopped = [None, None]
+                calls = [[], []]
+
+                def run(rank):
+                    comm = Mock(spec=['improbe'])
+                    comm.improbe.return_value = None
+                    link = IncumbentEvaluationLink(comm, 2, 1)
+                    spoke = empty_spoke(link)
+                    spoke.cylinder_rank = rank
+                    owner = spoke.opt
+                    owner.local_scenario_names = [f's{i}' for i in range(counts[rank])]
+                    owner._replica_startup_values = {name: (1.,) for name in owner.local_scenario_names}
+                    owner._evaluation_context = EvaluationContextState(rank)
+
+                    def evaluate(index, candidate_id, values):
+                        calls[rank].append(index)
+                        if counts == (2, 2):
+                            if rank == 0 and index == 0:
+                                self.assertTrue(second_started.wait(3.),
+                                    'Worker second solve waited for leader first solve')
+                            elif rank == 1 and index == 1:
+                                second_started.set()
+
+                    def allreduce(value, op):
+                        stopped[rank] = value
+                        finished.wait(timeout=5.)
+                        return any(stopped)
+
+                    owner.oracle = SimpleNamespace(evaluate_scenario=evaluate)
+                    # No bcast: there is one completion collective after local work.
+                    spoke.cylinder_comm = SimpleNamespace(allreduce=allreduce)
+                    LShapedIncumbentSpoke._warm_solvers(spoke)
+                    self.assertFalse(link.stopping)
+                    self.assertEqual(owner._replica_startup_values, {})
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(run, rank) for rank in (0, 1)]
+                    for future in futures:
+                        future.result(timeout=10.)
+                self.assertEqual(calls, [list(range(count)) for count in counts])
+
+    def test_each_warmup_rank_checks_deadline_between_local_solves(self):
+        for rank in (0, 1):
+            with self.subTest(rank=rank):
+                comm = Mock(spec=['improbe'])
+                comm.improbe.return_value = None
+                link = IncumbentEvaluationLink(comm, 2, 1)
+                spoke = empty_spoke(link)
+                spoke.cylinder_rank = rank
+                owner = spoke.opt
+                owner.local_scenario_names = ['a', 'b']
+                owner._replica_startup_values = dict(a=(1.,), b=(1.,))
+                owner._evaluation_context = EvaluationContextState(rank)
+                owner.oracle = Mock(spec=['evaluate_scenario'])
+                owner.oracle.evaluate_scenario.side_effect = lambda *args: owner.options.update(_solve_deadline=0.)
+                spoke.cylinder_comm = SimpleNamespace(allreduce=lambda value, op: value)
+                LShapedIncumbentSpoke._warm_solvers(spoke)
+                owner.oracle.evaluate_scenario.assert_called_once_with(0, 0, (1.,))
+                self.assertTrue(link.stopping)
+
     def test_pending_payload_preserves_order_and_allows_other_channels(self):
         # An envelope is visible, but the sender is still inside a solver.
         first, request = matched_request((False, None), (False, None), (True, 'first'))
@@ -77,23 +154,51 @@ class TestIncumbentPolling(unittest.TestCase):
         self.assertEqual(link.receives, {})
 
     def test_warmup_does_not_start_solve_while_stop_payload_is_pending(self):
-        control, request = matched_request((False, None), (False, None), (True, ('stop',)))
-        comm = Mock(spec=['improbe'])
-        comm.improbe.return_value = control
-        link = IncumbentEvaluationLink(comm, 1, 1)
+        for rank in (0, 1):
+            with self.subTest(rank=rank):
+                control, request = matched_request((False, None), (False, None), (True, ('stop',)))
+                comm = Mock(spec=['improbe'])
+                comm.improbe.return_value = control
+                link = IncumbentEvaluationLink(comm, 2, 1)
+                spoke = empty_spoke(link)
+                spoke.cylinder_rank = rank
+                owner = spoke.opt
+                owner.local_scenario_names = ['s']
+                owner._replica_startup_values = {'s': (1.,)}
+                owner._evaluation_context = EvaluationContextState(rank)
+                owner.oracle = Mock(spec=['evaluate_scenario'])
+                spoke.cylinder_comm = SimpleNamespace(allreduce=lambda value, op: value)
+                LShapedIncumbentSpoke._warm_solvers(spoke)
+                owner.oracle.evaluate_scenario.assert_not_called()
+                self.assertTrue(link.stopping)
+                self.assertTrue(link.stop_received)
+                self.assertEqual(request.test.call_count, 3)
+                request.wait.assert_not_called()
+
+    def test_leader_announces_stop_consumed_during_warmup(self):
+        finish, _ = matched_request((True, ('finish', None)))
+        comm = Mock(spec=['improbe', 'isend'])
+        comm.improbe.return_value = finish
+        link = IncumbentEvaluationLink(comm, 2, 1)
+        link.stop_received = link.stopping = True
         spoke = empty_spoke(link)
-        owner = spoke.opt
-        owner.local_scenario_names = ['s']
-        owner._replica_startup_values = {'s': (1.,)}
-        owner._evaluation_context = EvaluationContextState(0)
-        owner.oracle = Mock(spec=['evaluate_scenario'])
-        spoke.cylinder_comm = Mock(spec=['bcast', 'allreduce'])
-        spoke.cylinder_comm.bcast.side_effect = lambda value, root: value
-        spoke.cylinder_comm.allreduce.return_value = 1
-        LShapedIncumbentSpoke._warm_solvers(spoke)
-        owner.oracle.evaluate_scenario.assert_not_called()
-        self.assertTrue(link.stopping)
-        self.assertEqual(request.test.call_count, 3)
+        LShapedIncumbentSpoke.main(spoke)
+        self.assertEqual([call.args[0] for call in spoke.cylinder_comm.bcast.call_args_list],
+                         [('stop',), ('finish', None)])
+        comm.improbe.assert_called_once_with(source=0, tag=CONTROL)
+
+    def test_worker_drains_its_stop_before_following_finish(self):
+        stop, request = matched_request((False, None), (True, ('stop',)))
+        comm = Mock(spec=['improbe', 'isend'])
+        comm.improbe.return_value = stop
+        link = IncumbentEvaluationLink(comm, 2, 1)
+        spoke = empty_spoke(link)
+        spoke.cylinder_rank = 1
+        spoke.cylinder_comm.bcast.side_effect = [('stop',), ('finish', None)]
+        LShapedIncumbentSpoke.main(spoke)
+        self.assertTrue(link.stop_received)
+        self.assertEqual(request.test.call_count, 2)
+        self.assertEqual(link.receives, {})
         request.wait.assert_not_called()
 
     def test_finish_acknowledges_only_after_prior_result_sends_complete(self):

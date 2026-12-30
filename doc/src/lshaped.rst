@@ -72,7 +72,10 @@ Scenario construction overlaps main preparation. Once the main wait-and-see
 points are available, the extra cylinder prepares its own recourse solvers and
 evaluates those scenario-local points while the main cylinder starts reference
 warm-up. These distinct points initialize solver state; they do not certify an
-incumbent. The extra cylinder uses ``sp_solver`` and its options, with solver
+incumbent. Each rank warms its local scenarios independently, checking stop
+notifications and the deadline between solves. The cylinder begins candidate
+evaluation after all local warm-up work has completed or stopped.
+The extra cylinder uses ``sp_solver`` and its options, with solver
 logs in the ``incumbent_evaluator`` subdirectory when logging is enabled.
 Solver-option layers advance with this cylinder's own candidate evaluations.
 Its ``local_diagnostics['incumbent_evaluator']`` reports the evaluation count,

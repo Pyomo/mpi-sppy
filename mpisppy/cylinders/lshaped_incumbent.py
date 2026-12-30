@@ -35,6 +35,7 @@ class IncumbentEvaluationLink:
         self.results = {}
         self.remote_winner = None
         self.stopping = self.finishing = False
+        self.stop_received = False
         self.finished = None
 
     def send(self, value, destination, tag):
@@ -98,8 +99,21 @@ class IncumbentEvaluationLink:
 
     def stop(self):
         if not self.stopping and self.comm.rank == 0:
-            self.send(('stop',), self.replica_base, CONTROL)
+            # Warm-up queues run independently, including when the replica
+            # leader is inside a long solve. Each rank must receive stop itself.
+            for destination in range(self.replica_base, self.replica_base+self.hub_size):
+                self.send(('stop',), destination, CONTROL)
         self.stopping = True
+
+    def poll_stop(self):
+        """Poll the one stop notification sent to each replica rank."""
+        if not self.stop_received:
+            command = self.poll(0, CONTROL)
+            if command is not None:
+                if command != ('stop',):
+                    raise LShapedProtocolError('Expected incumbent evaluator stop notification')
+                self.stop_received = True
+        return self.stop_received
 
     def finish(self, owner, cylinder_comm):
         """Drain discarded replies and restore only the globally winning primal."""
@@ -175,12 +189,16 @@ class LShapedIncumbentSpoke(Spoke):
         pending, snapshots = {}, {}
         retained_id, retained = None, None
         stopping, cursor = link.stopping, 0
+        stop_announced = False
         while True:
             link.progress_sends()
             command = None
             if self.cylinder_rank == 0:
                 # Control takes precedence, especially expiration/termination.
-                command = link.poll(0, CONTROL)
+                # A stop consumed during local warm-up must still be announced
+                # so every rank drains its notification before finalization.
+                command = (('stop',) if link.stop_received and not stop_announced
+                           else link.poll(0, CONTROL))
                 if command is None and (0, CONTROL) not in link.receives:
                     for source in range(link.hub_size, link.replica_base):
                         candidate = link.poll(source, JOB)
@@ -208,6 +226,12 @@ class LShapedIncumbentSpoke(Spoke):
                 continue
             kind = command[0]
             if kind == 'stop':
+                if self.cylinder_rank == 0:
+                    link.stop_received = True
+                while not link.poll_stop():
+                    link.progress_sends()
+                    time.sleep(.001)
+                stop_announced = True
                 stopping = True
                 pending.clear()
             elif kind == 'release':
@@ -275,33 +299,21 @@ class LShapedIncumbentSpoke(Spoke):
         if owner.extensions is not None:
             owner.extobject.pre_solve_loop()
         link = owner.options['_incumbent_evaluation_link']
-        rounds = self.cylinder_comm.allreduce(len(owner.local_scenario_names), op=MPI.MAX)
         with evaluation_scope(owner, 'startup_wait_and_see', 0, namespace='incumbent_startup'):
-            for index in range(rounds):
-                stop = None
-                while stop is None:
-                    if self.cylinder_rank == 0:
-                        stop = time.monotonic() >= owner.options.get('_solve_deadline', math.inf)
-                        command = link.poll(0, CONTROL)
-                        if command is not None:
-                            if command != ('stop',):
-                                raise LShapedProtocolError('Unexpected control during evaluator warm-up')
-                            stop = True
-                        elif not stop and (0, CONTROL) in link.receives:
-                            # Do not enter another solve while stop is arriving.
-                            stop = None
-                    stop = self.cylinder_comm.bcast(stop, root=0)
-                    if stop is None:
-                        time.sleep(.001)
-                if stop:
+            for index, name in enumerate(owner.local_scenario_names):
+                deadline = owner.options.get('_solve_deadline', math.inf)
+                while (not link.poll_stop() and (0, CONTROL) in link.receives
+                       and time.monotonic() < deadline):
+                    link.progress_sends()
+                    time.sleep(.001)
+                if link.stop_received or time.monotonic() >= deadline:
                     link.stopping = True
                     break
-                if index >= len(owner.local_scenario_names):
-                    continue
-                name = owner.local_scenario_names[index]
                 values = owner._replica_startup_values.get(name)
                 if values is not None:
                     owner.oracle.evaluate_scenario(index, 0, values)
+        # Coordinate only after all local queues have finished or stopped.
+        link.stopping = self.cylinder_comm.allreduce(link.stopping, op=MPI.LOR)
         if owner.extensions is not None:
             owner.extobject.post_solve_loop()
         owner._replica_startup_values = {}
