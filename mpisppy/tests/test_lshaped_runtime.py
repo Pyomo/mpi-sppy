@@ -37,22 +37,34 @@ from mpisppy.utils.lshaped.protocol import MasterCandidate
 
 
 class TestSharedGaps(unittest.TestCase):
-    def test_crossed_bounds_trigger_shared_hub_gap_stop(self):
+    def test_shared_hub_and_coordinator_compare_signed_gap_thresholds(self):
         for minimizing in (True, False):
-            for options in ({'abs_gap': -1.}, {'rel_gap': -1e-12},
-                            {'abs_gap': 0., 'rel_gap': 0.}):
+            for absolute, relative, expected in (
+                    (-.5, -1., False), (-.25, -1., True), (-.1, -1., True),
+                    (-1., -.01, False), (-1., -.25/100.25, True), (-1., -.001, True),
+                    (0., -1., True), (-1., 0., True)):
+                options = dict(abs_gap=absolute, rel_gap=relative)
                 with self.subTest(minimizing=minimizing, options=options):
                     owner = SimpleNamespace(is_minimizing=minimizing, options=options)
                     sign = 1 if minimizing else -1
                     hub = SimpleNamespace(opt=owner, options=options,
-                        BestInnerBound=sign*1e8, BestOuterBound=sign*(1e8+2.))
+                        BestInnerBound=sign*100., BestOuterBound=sign*100.25)
                     hub.compute_gaps = lambda: SPCommunicator.compute_gaps(hub)
-                    self.assertTrue(LShapedCutHub.determine_termination(hub, screen_trace=False))
-                    # Ordered bounds must continue until a gap or stall limit is met.
-                    hub.BestOuterBound = sign*(1e8-2.)
+                    self.assertEqual(LShapedCutHub.determine_termination(hub, screen_trace=False), expected)
+                    coord = Coordinator(owner)
+                    coord.lower, coord.upper = 100.25, 100.
+                    self.assertEqual(coord.gap_met(), expected)
+                    # An open positive gap meets none of these thresholds.
+                    hub.BestOuterBound = sign*99.
                     self.assertFalse(LShapedCutHub.determine_termination(hub, screen_trace=False))
                     options['max_stalled_iters'] = 1
                     hub.last_inner_bound, hub.last_outer_bound = hub.BestInnerBound, hub.BestOuterBound
+                    hub.stalled_iter_cnt = 0
+                    self.assertTrue(LShapedCutHub.determine_termination(hub, screen_trace=False))
+                    # Negative thresholds must not mask the independent stall limit,
+                    # including when the reported bounds have crossed.
+                    hub.BestOuterBound = sign*100.25
+                    hub.last_outer_bound = hub.BestOuterBound
                     hub.stalled_iter_cnt = 0
                     self.assertTrue(LShapedCutHub.determine_termination(hub, screen_trace=False))
 
@@ -81,16 +93,16 @@ class TestSharedGaps(unittest.TestCase):
             coord.lower = 1.
             self.assertTrue(coord.gap_met())
 
-    def test_coordinator_stops_on_crossing_without_changing_reported_bounds(self):
+    def test_coordinator_respects_gap_tolerances_without_changing_reported_bounds(self):
         for minimizing in (True, False):
             for tolerance in (0., -1.):
                 with self.subTest(minimizing=minimizing, tolerance=tolerance):
                     coord = Coordinator(SimpleNamespace(is_minimizing=minimizing,
                         options={'abs_gap': tolerance, 'rel_gap': tolerance}))
                     coord.lower, coord.upper = 100.0005, 100.
-                    coord.conclude(MasterCandidate(1, (0.,), (0.,)))
+                    coord.conclude(MasterCandidate(1, (0.,), (0.,), phase='lp'))
                     result = coord.as_dict()
-                    self.assertEqual(result['termination'], 'optimal')
+                    self.assertEqual(result['termination'], 'optimal' if tolerance == 0. else None)
                     sign = 1 if minimizing else -1
                     self.assertEqual(result['outer_bound'], sign*100.0005)
                     self.assertEqual(result['inner_bound'], sign*100.)

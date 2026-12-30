@@ -425,22 +425,26 @@ class TestCoordinator(unittest.TestCase):
         self.assertIsNone(coordinator.termination)
         self.assertTrue(coordinator.retry_master_gap)
 
-    def test_disabled_gap_tolerances_still_stop_on_crossing_or_deadline(self):
+    def test_negative_gap_tolerances_continue_after_crossing_until_other_limits(self):
         owner = self.owner()
-        owner.options.update(abs_gap=-1., rel_gap=-1.)
+        owner.options.update(abs_gap=-10., rel_gap=-1.)
         coordinator = Coordinator(owner)
         coordinator.lower = coordinator.upper = 10.
         self.assertFalse(coordinator.gap_met())
         coordinator.upper, coordinator.lower = 1e8, 1e8+2.
-        self.assertTrue(coordinator.gap_met())
-        coordinator.lower = coordinator.upper = 10.
-        candidate = MasterCandidate(1, (0.,), (0.,))
+        self.assertFalse(coordinator.gap_met())
+        candidate = MasterCandidate(1, (0.,), (0.,), phase='lp')
+        coordinator.conclude(candidate)
+        self.assertIsNone(coordinator.termination)
         coordinator.conclude(candidate, expired=True)
         self.assertEqual(coordinator.termination, 'time_limit')
-        coordinator.lower = 11.
         coordinator.conclude(candidate)
-        self.assertEqual(coordinator.termination, 'optimal')
-        self.assertEqual((coordinator.lower, coordinator.upper), (11., 10.))
+        self.assertEqual(coordinator.termination, 'time_limit')
+        coordinator.termination = None
+        coordinator.iterations = owner.options['max_iter']
+        coordinator.conclude(candidate)
+        self.assertEqual(coordinator.termination, 'iteration_limit')
+        self.assertEqual((coordinator.lower, coordinator.upper), (1e8+2., 1e8))
 
     def test_worse_later_evaluation_preserves_best_incumbent(self):
         coordinator = Coordinator(self.owner())

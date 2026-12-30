@@ -756,12 +756,11 @@ class Coordinator:
         if self.lower is None or self.upper is None:
             return False
         absolute, relative = bound_gaps(self.upper, self.lower)
-        if absolute < 0:
-            return True
+        # Use signed thresholds just like the shared hub. Negative gaps need
+        # not meet a tighter negative tolerance used for debugging.
         absolute_limit = self.options.get("abs_gap", 1e-6)
         relative_limit = self.options.get("rel_gap", 1e-4)
-        return ((absolute_limit >= 0 and absolute <= absolute_limit)
-                or (relative_limit >= 0 and relative <= relative_limit))
+        return absolute <= absolute_limit or relative <= relative_limit
 
     def expired(self):
         deadline = self.options.get("_solve_deadline")

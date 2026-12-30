@@ -85,7 +85,9 @@ class TestEarlyGap(unittest.TestCase):
     def test_closed_gap_skips_all_pending_evaluations_and_drains(self):
         for minimizing in (False, True):
             for bound, options in ((10., {}), (9.95, dict(abs_gap=.1)),
-                                   (9., dict(rel_gap=.11)), (10.5, dict(abs_gap=-1., rel_gap=-1.))):
+                                   (9., dict(rel_gap=.11)), (10.5, {}),
+                                   (10.5, dict(abs_gap=-.1, rel_gap=-1.)),
+                                   (10.5, dict(abs_gap=-1., rel_gap=-.01))):
                 with self.subTest(minimizing=minimizing, bound=bound, options=options):
                     hub, coordinator, events = self.fixture(bound, minimizing=minimizing, **options)
                     self.run_hub(hub, coordinator)
@@ -120,11 +122,16 @@ class TestEarlyGap(unittest.TestCase):
         self.assertEqual([event for event in events if event[0] == 'screen'], [('screen', 0.)])
         self.assertEqual(coordinator.lower, 0.)
 
-    def test_disabled_gap_still_evaluates_at_equal_bounds(self):
-        hub, coordinator, events = self.fixture(10., abs_gap=-1., rel_gap=-1.)
-        with self.assertRaises(_ReachedRecourse):
-            self.run_hub(hub, coordinator)
-        self.assertIsNone(coordinator.termination)
+    def test_negative_gap_thresholds_still_evaluate_at_equal_or_crossed_bounds(self):
+        for minimizing in (False, True):
+            for bound, tolerance in ((10., -1.), (10.5, -1.), (30., -100.)):
+                with self.subTest(minimizing=minimizing, bound=bound):
+                    hub, coordinator, events = self.fixture(
+                        bound, minimizing=minimizing, abs_gap=tolerance, rel_gap=-1.)
+                    with self.assertRaises(_ReachedRecourse):
+                        self.run_hub(hub, coordinator)
+                    self.assertIsNone(coordinator.termination)
+                    self.assertIn(('evaluate', 6), events)
 
     def test_invalid_main_id_cannot_publish_a_bound(self):
         hub, coordinator, events = self.fixture(10.)

@@ -813,10 +813,14 @@ relative solver stopping and takes precedence over explicit native gap
 options. Without certified bounds, configured solve accuracy is retained.
 A MIP point with no violated cuts and an open gap gets one tighter retry
 before ``no_progress``. Neighborhood solve effort has its own controls.
-Negative global ``abs_gap`` and ``rel_gap`` values suppress stopping on
-nonnegative gaps without changing native solver MIP gaps. A negative computed
-gap terminates the run even when gap tolerances are disabled. Reported bounds
-and signed gaps are preserved.
+Global gap stopping compares the signed gaps directly: stop when
+``absolute_gap <= abs_gap`` or ``relative_gap <= rel_gap``. Negative tolerances
+are valid debugging thresholds, not disable flags. A negative reported gap
+can continue until it meets one of those thresholds; there is no separate
+stop solely because bounds crossed. To continue past zero, both tolerances
+must be negative. Reported bounds and signed gaps are preserved, and native
+solver MIP gaps are unchanged. Time, iteration, stall, and other termination
+conditions still apply.
 
 Solver settings, limits and compatibility
 -----------------------------------------

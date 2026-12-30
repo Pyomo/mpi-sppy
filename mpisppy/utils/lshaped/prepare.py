@@ -606,7 +606,7 @@ def _materialize_lshaped_cylinders(all_scenario_names, scenario_creator, options
             value = float(options.get(key, default))
             if not math.isfinite(value):
                 raise ValueError(f"{key} must be finite")
-            options[key] = value  # Negative disables this global gap criterion.
+            options[key] = value  # Signed gap thresholds support debugging runs.
         ratio = float(options.get('master_mipgap_ratio', .5))
         if not math.isfinite(ratio) or not 0 <= ratio < 1:
             raise ValueError('master_mipgap_ratio must be finite and in [0, 1)')

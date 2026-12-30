@@ -209,6 +209,34 @@ class TestStabilizationMPI(unittest.TestCase):
         for solution in result.local_scenario_solutions.values():
             self.assertAlmostEqual(solution['x'], x)
 
+    def test_negative_gap_can_continue_to_iteration_limit(self):
+        from mpisppy.opt.lshaped_driver import Coordinator
+        conclude = Coordinator.conclude
+        for maximizing in (False, True):
+            with self.subTest(maximizing=maximizing):
+                rounds_after_crossing = []
+
+                def concluding(coordinator, candidate, *args, **kwargs):
+                    conclude(coordinator, candidate, *args, **kwargs)
+                    if (coordinator.upper is not None and coordinator.lower is not None
+                            and coordinator.upper < coordinator.lower):
+                        rounds_after_crossing.append(coordinator.iterations)
+
+                # Deliberately inconsistent bound: the true optimum is +/-1.25.
+                # The negative gaps stay above both configured thresholds.
+                sign = -1 if maximizing else 1
+                options = dict(self.options(), initial_outer_bound=sign*2.,
+                               abs_gap=-1., rel_gap=-1., max_iter=3)
+                with patch.object(Coordinator, 'conclude', concluding):
+                    result = self.solve(('a', 'b'), scenario, options,
+                        scenario_creator_kwargs=dict(maximizing=maximizing))
+                self.assertEqual(result.termination, 'iteration_limit')
+                self.assertEqual(result.iterations, 3)
+                self.assertEqual(result.outer_bound, sign*2.)
+                self.assertLess(sign*result.inner_bound, sign*result.outer_bound)
+                if MPI.COMM_WORLD.rank < 2:
+                    self.assertGreater(len(set(rounds_after_crossing)), 1)
+
     def test_duplicate_only_trial_falls_back_instead_of_stopping(self):
         from mpisppy.cylinders.lshaped_cut_hub import LShapedCutHub
         send_bounds = LShapedCutHub.send_boundsout
