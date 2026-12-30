@@ -3,16 +3,21 @@
 Lagrangian bound with solves dispatched in C++
 ==============================================
 
-``--lagrangian-dispatch`` adds an outer bound spoke that computes the same
-bound as ``--lagrangian`` (see :ref:`Spokes`), for scenarios that are MIPs whose
-solve times differ. With ``--lagrangian``, each rank of the spoke solves its
-own scenarios, so every bound waits for the slowest rank, and each rank holds
-a Pyomo model and a solver model of each of its scenarios. With
+``--lagrangian-dispatch`` adds an outer bound spoke that computes Lagrangian
+bounds, as ``--lagrangian`` does (see :ref:`Spokes`), but divides the solves
+among its ranks differently. The scenarios can be LPs or MIPs. The bounds the two
+spokes send need not be equal: they can use different W, and a MIP solve that
+stops within its gap can stop at a different bound.
+
+With ``--lagrangian``, each rank of the spoke solves its own scenarios, so
+every bound waits for the slowest rank, and each rank holds a Pyomo model and a
+solver model of each of its scenarios. The wait is longest when some scenarios
+take much longer to solve than others, as MIPs often do. With
 ``--lagrangian-dispatch``:
 
 * a rank that has run out of work solves scenarios of the spoke's other ranks;
 * a rank can solve several scenarios at once, each in its own thread;
-* a rank need not keep all its solver models in memory, and has no full Pyomo
+* a rank need not keep all its solver models in memory, and does not have full Pyomo
   models.
 
 The bound is sent to the hub when every scenario has been solved at the same W.
@@ -54,8 +59,8 @@ Options
 
 ``--dispatch-simultaneous-solves``
    Scenarios a rank solves at once (default 1). Each solve also uses the
-   solver's own threads, so a rank needs this number times the solver's
-   ``threads`` option in cores.
+   solver's own threads, so a rank needs at least this number times the
+   solver's ``threads`` option as its number of cores.
 
 ``--dispatch-models-in-memory``
    Solver models a rank keeps in memory. It must be at least
@@ -69,9 +74,11 @@ Options
    list of scenarios, and a rank takes scenarios from other pods only when its
    own pod's list is empty. The default, 0, makes each compute node a pod.
 
-``--dispatch-incumbents-kept``
-   Earlier solutions kept for each scenario, to start its next solve from
-   (default 1). HiGHS takes only the newest.
+``--dispatch-mip-starts-kept``
+   How many earlier solutions of each scenario to keep as MIP starts for its next
+   solve (default 1; 0 keeps none). With HiGHS, a value above 1 does not help:
+   HiGHS accepts only one MIP start for a solve, so it gets the most recent
+   solution and the older ones are not used.
 
 ``--dispatch-node-local-dir``
    A directory that each compute node has to itself. If given, each rank copies

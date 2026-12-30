@@ -136,7 +136,7 @@ Spokes provide bounds and heuristic solutions. Enable them with flags:
 **Outer bound (lower bound for minimization) spokes:**
 
 - ``--lagrangian`` -- Lagrangian relaxation bound
-- ``--lagrangian-dispatch`` -- The same bound for scenarios read from MPS files,
+- ``--lagrangian-dispatch`` -- Lagrangian relaxation bound, for scenarios read from MPS files,
   with the solves shared among the spoke's ranks by an optional compiled module
   (see :ref:`sec-dispatch`)
 - ``--lagranger`` -- Lagrangian with reduced-cost fixing

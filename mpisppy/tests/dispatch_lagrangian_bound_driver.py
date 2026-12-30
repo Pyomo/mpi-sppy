@@ -45,7 +45,7 @@ CASES = {
     "one model in memory": {"models_in_memory": 1},
     "two threads": {"simultaneous_solves": 2, "models_in_memory": 2},
     "pods of one": {"pod_size": 1},
-    "no starts": {"incumbents_kept": 0},
+    "no starts": {"mip_starts_kept": 0},
     "node-local copies": {"node_local_dir": None},  # filled in below
 }
 

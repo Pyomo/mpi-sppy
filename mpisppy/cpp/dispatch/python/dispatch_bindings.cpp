@@ -72,7 +72,7 @@ public:
     reader.take("simultaneous_solves", options.simultaneousSolves);
     reader.take("models_in_memory", options.modelsInMemory);
     reader.take("pod_size", options.podSize);
-    reader.take("incumbents_kept", options.incumbentsKept);
+    reader.take("mip_starts_kept", options.mipStartsKept);
     reader.take("node_local_dir", options.nodeLocalDir);
     std::map<std::string, std::string> solverOptions;
     reader.take("solver_options", solverOptions);
@@ -83,7 +83,7 @@ public:
       solverOptions_->set(std::move(solverOptions));
       backend = std::make_unique<dispatch::SolverBackend>(solverOptions_);
     } else {
-      backend = standInBackend(standIn.cast<py::dict>(), options.incumbentsKept);
+      backend = standInBackend(standIn.cast<py::dict>(), options.mipStartsKept);
     }
     MPI_Comm c = py_comm_to_mpi(comm);
     py::gil_scoped_release release;
@@ -91,9 +91,9 @@ public:
   }
 
   static std::unique_ptr<dispatch::Backend> standInBackend(const py::dict& optionsDict,
-                                                           int incumbentsKept) {
+                                                           int mipStartsKept) {
     dispatch::StandInOptions fake;
-    fake.incumbentsKept = incumbentsKept;
+    fake.mipStartsKept = mipStartsKept;
     DictReader fakeReader(optionsDict, "stand_in");
     fakeReader.take("nonants", fake.nonants);
     fakeReader.take("vars", fake.vars);

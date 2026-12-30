@@ -170,7 +170,7 @@ NON_STRUCTURAL_CFG_KEYS = frozenset({
     "slammax", "slammin", "certified_outer_bound", "lagrangian_dispatch",
     # How that spoke's solves are spread over its ranks.
     "dispatch_simultaneous_solves", "dispatch_models_in_memory",
-    "dispatch_pod_size", "dispatch_incumbents_kept",
+    "dispatch_pod_size", "dispatch_mip_starts_kept",
     "dispatch_node_local_dir", "dispatch_kill_check_seconds",
     # This hub heuristic runs only after the checkpointed PH iterations.
     "final_xhat",

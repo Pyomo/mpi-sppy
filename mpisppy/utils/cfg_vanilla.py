@@ -1409,7 +1409,7 @@ def dispatch_lagrangian_spoke(
         "simultaneous_solves": cfg.dispatch_simultaneous_solves,
         "models_in_memory": cfg.dispatch_models_in_memory,
         "pod_size": cfg.dispatch_pod_size,
-        "incumbents_kept": cfg.dispatch_incumbents_kept,
+        "mip_starts_kept": cfg.dispatch_mip_starts_kept,
         "node_local_dir": cfg.dispatch_node_local_dir or "",
     }
     return spoke_dict

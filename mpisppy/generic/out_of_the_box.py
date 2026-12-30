@@ -476,7 +476,7 @@ def recommend(facts: Facts, policy: dict) -> Decision:
     # the strength of ranks an off-ladder spoke had already taken, leaving
     # cylinders below min_ranks_per_cylinder.
     user_spokes = facts.user_flags & SPOKE_FLAGS
-    # --lagrangian-dispatch gives the bound that --lagrangian does, so it takes
+    # --lagrangian-dispatch gives a Lagrangian bound, as --lagrangian does, so it takes
     # that rung's place in the roster.
     if "--lagrangian-dispatch" in user_spokes:
         need["outer"] = max(0, need.get("outer", 0) - 1)

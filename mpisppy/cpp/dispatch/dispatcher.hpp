@@ -55,7 +55,7 @@ struct Options {
   // stays loaded.
   int modelsInMemory = 0;
   int podSize = 0;             // ranks in a pod; 0: the ranks on one compute node
-  int incumbentsKept = 1;      // per subproblem, in its record
+  int mipStartsKept = 1;      // per subproblem, in its record
   // A directory that each compute node has to itself.  If given, each rank
   // copies its home subproblems' files to a new directory in it at startup, and
   // the ranks of the node load them from there; finalize() removes the copies.
@@ -135,7 +135,7 @@ private:
     int host = 0;  // the rank that has its counter and list
     int count = 0;
   };
-  struct RecordHeader {  // followed by incumbentsKept * vars doubles
+  struct RecordHeader {  // followed by mipStartsKept * vars doubles
     std::int64_t kept = 0;
     std::int64_t next = 0;  // where the next incumbent goes
     std::int64_t solves = 0;

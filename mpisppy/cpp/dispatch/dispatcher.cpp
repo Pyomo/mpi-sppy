@@ -82,9 +82,9 @@ void Dispatcher::init(MPI_Comm comm, std::unique_ptr<Backend> backend,
     throw std::invalid_argument(
         "dispatcher: models in memory must be at least the number of simultaneous solves");
   }
-  if (options.podSize < 0 || options.incumbentsKept < 0) {
+  if (options.podSize < 0 || options.mipStartsKept < 0) {
     throw std::invalid_argument(
-        "dispatcher: pod size and incumbents kept cannot be negative");
+        "dispatcher: pod size and MIP starts kept cannot be negative");
   }
   int provided = MPI_THREAD_SINGLE, isMain = 0;
   MPI_Query_thread(&provided);
@@ -109,8 +109,8 @@ void Dispatcher::init(MPI_Comm comm, std::unique_ptr<Backend> backend,
   MPI_Comm_set_errhandler(comm_, MPI_ERRORS_ARE_FATAL);
   MPI_Comm_rank(comm_, &rank_);
   MPI_Comm_size(comm_, &size_);
-  requireSame({options_.podSize, options_.incumbentsKept},
-              "the pod size and the number of incumbents kept");
+  requireSame({options_.podSize, options_.mipStartsKept},
+              "the pod size and the number of MIP starts kept");
   random_.seed(static_cast<std::uint64_t>(rank_) + 1);
   if (options_.podSize > 0) {
     MPI_Comm_split(comm_, rank_ / options_.podSize, rank_, &podComm_);
@@ -288,7 +288,7 @@ void Dispatcher::exchangeTable(const std::vector<std::string>& names,
       e.inputAt = inputAt;
       e.recordAt = recordAt;
       inputAt += 3 * static_cast<MPI_Aint>(e.nonants);
-      recordAt += kHeaderDoubles + static_cast<MPI_Aint>(options_.incumbentsKept) * e.vars;
+      recordAt += kHeaderDoubles + static_cast<MPI_Aint>(options_.mipStartsKept) * e.vars;
       ++pods_[e.pod].count;
       if (!seen.insert(e.name).second) {
         throw std::invalid_argument("dispatcher: subproblem '" + e.name +
@@ -309,7 +309,7 @@ void Dispatcher::makeWindows() {
     const Entry& last = table_[firstHome_ + numHome_ - 1];
     inputs = last.inputAt + 3 * static_cast<MPI_Aint>(last.nonants);
     records = last.recordAt + kHeaderDoubles +
-              static_cast<MPI_Aint>(options_.incumbentsKept) * last.vars;
+              static_cast<MPI_Aint>(options_.mipStartsKept) * last.vars;
   }
   // Every element is 8 bytes, so offsets are in elements.  All bits zero is
   // an empty record.
@@ -569,7 +569,7 @@ std::unique_ptr<Dispatcher::Job> Dispatcher::makeJob(int subproblem, const PassK
   job->subproblem = subproblem;
   std::vector<double> input(3 * static_cast<size_t>(e.nonants));
   std::vector<double> record(kHeaderDoubles +
-                             static_cast<size_t>(options_.incumbentsKept) * e.vars);
+                             static_cast<size_t>(options_.mipStartsKept) * e.vars);
   MPI_Get(input.data(), static_cast<int>(input.size()), MPI_DOUBLE, e.home, e.inputAt,
           static_cast<int>(input.size()), MPI_DOUBLE, inputWin_);
   MPI_Get(record.data(), static_cast<int>(record.size()), MPI_DOUBLE, e.home, e.recordAt,
@@ -586,7 +586,7 @@ std::unique_ptr<Dispatcher::Job> Dispatcher::makeJob(int subproblem, const PassK
   std::memcpy(&job->header, record.data(), sizeof(RecordHeader));
   for (std::int64_t k = 1; k <= job->header.kept; ++k) {
     const std::int64_t where =
-        (job->header.next - k + options_.incumbentsKept) % options_.incumbentsKept;
+        (job->header.next - k + options_.mipStartsKept) % options_.mipStartsKept;
     const auto first = record.begin() + kHeaderDoubles + where * e.vars;
     job->input.starts.emplace_back(first, first + e.vars);
   }
@@ -662,7 +662,7 @@ void Dispatcher::finishJob(Job& job, const PassKind& kind, long long writeId,
     ++result.withoutValue;
     counters_["without_value"] += 1;
   }
-  if (hasIncumbent && options_.incumbentsKept > 0) {
+  if (hasIncumbent && options_.mipStartsKept > 0) {
     if (static_cast<int>(outcome.incumbent.size()) != e.vars) {
       throw std::logic_error("dispatcher: the incumbent of '" + e.name + "' has " +
                              std::to_string(outcome.incumbent.size()) + " values for " +
@@ -671,8 +671,8 @@ void Dispatcher::finishJob(Job& job, const PassKind& kind, long long writeId,
     MPI_Put(outcome.incumbent.data(), e.vars, MPI_DOUBLE, e.home,
             e.recordAt + kHeaderDoubles + static_cast<MPI_Aint>(header.next) * e.vars, e.vars,
             MPI_DOUBLE, recordWin_);
-    header.next = (header.next + 1) % options_.incumbentsKept;
-    header.kept = std::min<std::int64_t>(header.kept + 1, options_.incumbentsKept);
+    header.next = (header.next + 1) % options_.mipStartsKept;
+    header.kept = std::min<std::int64_t>(header.kept + 1, options_.mipStartsKept);
   }
   putHeader(e, header);
 }

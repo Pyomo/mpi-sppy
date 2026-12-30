@@ -894,7 +894,7 @@ class TestOffLadderSpokesAreInTheRankModel(unittest.TestCase):
                 self.assertEqual(d.intra_ranks, max(d.rank_split.values()))
 
     def test_lagrangian_dispatch_takes_the_place_of_lagrangian(self):
-        # they compute the same bound
+        # both compute Lagrangian bounds
         d = self._decide(["--lagrangian-dispatch"], 6)
         self.assertEqual(set(d.rank_split),
                          {"(hub)", "--lagrangian-dispatch", "--xhatshuffle"})

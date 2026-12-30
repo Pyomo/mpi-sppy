@@ -34,7 +34,7 @@ namespace dispatch {
 struct StandInOptions {
   int nonants = 2;
   int vars = 3;
-  int incumbentsKept = 1;     // what the dispatcher was told
+  int mipStartsKept = 1;     // what the dispatcher was told
   double probability = 1.0;   // of every subproblem
   // Sizes, probability and bound depend on the number at the end of the name.
   bool varied = false;
@@ -96,7 +96,7 @@ public:
     }
     double before = 0.0;
     if (!input.starts.empty()) before = input.starts[0].at(0);
-    const int expected = std::min(static_cast<int>(before), options_->incumbentsKept);
+    const int expected = std::min(static_cast<int>(before), options_->mipStartsKept);
     if (static_cast<int>(input.starts.size()) != expected) {
       throw std::runtime_error("wrong number of earlier incumbents");
     }

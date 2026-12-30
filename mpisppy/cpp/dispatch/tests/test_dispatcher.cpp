@@ -58,7 +58,7 @@ struct TestRun {
       }
       total += homes[r];
     }
-    fake.incumbentsKept = options.incumbentsKept;
+    fake.mipStartsKept = options.mipStartsKept;
     fake.varied = true;
     dispatcher.init(MPI_COMM_WORLD, std::make_unique<StandInBackend>(fake), "unused", names,
                     options);
@@ -86,7 +86,7 @@ struct TestRun {
     for (int s = 0; s < total; ++s) {
       const std::string name = "s" + std::to_string(s);
       double bound = fake.boundOf(name);
-      if (fake.incumbentsKept > 0) bound += p;  // solves before this one
+      if (fake.mipStartsKept > 0) bound += p;  // solves before this one
       for (int i = 0; i < fake.nonantsOf(name); ++i) {
         bound += w(s, p, i) + 0.25 * s + 2.0 * 0.5 * p;
       }
@@ -127,7 +127,7 @@ TEST_P(EveryPass, SolvesEachSubproblemOnceWithItsOwnInput) {
   options.podSize = shape.podSize;
   options.simultaneousSolves = shape.K;
   options.modelsInMemory = shape.M;
-  options.incumbentsKept = shape.kept;
+  options.mipStartsKept = shape.kept;
   // Rank r is home to 3 r subproblems, so rank 0 has none.  On one rank: 5.
   std::vector<int> homes;
   for (int r = 0; r < worldSize(); ++r) homes.push_back(worldSize() == 1 ? 5 : 3 * r);
@@ -411,7 +411,7 @@ TEST(Mistakes, RanksThatDisagreeAreRefused) {
   for (const bool pods : {true, false}) {
     Options options;
     options.podSize = pods && me ? 2 : 0;
-    options.incumbentsKept = !pods && me ? 3 : 1;
+    options.mipStartsKept = !pods && me ? 3 : 1;
     Dispatcher d;
     EXPECT_THROW(d.init(MPI_COMM_WORLD, std::make_unique<StandInBackend>(StandInOptions{}), "",
                         {"s" + std::to_string(worldRank())}, options),

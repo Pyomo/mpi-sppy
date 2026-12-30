@@ -1393,7 +1393,7 @@ class Config(pyofig.ConfigDict):
                            domain=pyofig.NonNegativeInt,
                            default=0)
 
-        self.add_to_config('dispatch_incumbents_kept',
+        self.add_to_config('dispatch_mip_starts_kept',
                            description="earlier solutions kept for each subproblem, to "
                                        "start its next solve from (default 1)",
                            domain=pyofig.NonNegativeInt,
