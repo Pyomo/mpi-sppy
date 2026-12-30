@@ -31,6 +31,7 @@ class IncumbentEvaluationLink:
         self.master_count = master_count
         self.replica_base = hub_size + master_count
         self.requests = []
+        self.receives = {}
         self.results = {}
         self.remote_winner = None
         self.stopping = self.finishing = False
@@ -43,6 +44,27 @@ class IncumbentEvaluationLink:
         self.requests[:] = [r for r in self.requests if not r.Test()]
         return bool(self.requests)
 
+    def poll(self, source, tag):
+        """Return a completed object without waiting for its payload to arrive.
+
+        A matched probe determines the actual pickle size, avoiding both a
+        blocking recv after Iprobe and object irecv's fixed default buffer.
+        Keep one request per source/tag to preserve message order and buffer
+        ownership while other channels and solver work continue.
+        """
+        key = source, tag
+        request = self.receives.get(key)
+        if request is None:
+            message = self.comm.improbe(source=source, tag=tag)
+            if message is None:
+                return None
+            request = self.receives[key] = message.irecv()
+        complete, value = request.test()
+        if not complete:
+            return None
+        del self.receives[key]
+        return value
+
     def submit(self, candidate):
         if candidate.phase == 'incumbent':
             self.send(candidate, self.replica_base, JOB)
@@ -50,13 +72,13 @@ class IncumbentEvaluationLink:
     def progress(self):
         self.progress_sends()
         source = self.replica_base + self.comm.rank
-        while self.comm.Iprobe(source=source, tag=RESULT):
-            candidate_id, results, seconds = self.comm.recv(source=source, tag=RESULT)
+        while (value := self.poll(source, RESULT)) is not None:
+            candidate_id, results, seconds = value
             if candidate_id in self.results:
                 raise LShapedProtocolError('Duplicate incumbent evaluator result')
             self.results[candidate_id] = results, seconds
-        if self.finished is None and self.comm.Iprobe(source=source, tag=FINISHED):
-            self.finished = self.comm.recv(source=source, tag=FINISHED)
+        if self.finished is None:
+            self.finished = self.poll(source, FINISHED)
 
     def ready(self, candidate, cylinder_comm):
         if candidate.phase != 'incumbent':
@@ -113,9 +135,14 @@ class IncumbentEvaluationLink:
         return not self.progress_sends()
 
     def close(self):
+        # Shutdown has already stopped producers. Complete matched receives
+        # too, even when a final control overtook a discarded job/result.
         for request in self.requests:
             request.Wait()
+        for request in self.receives.values():
+            request.wait()
         self.requests.clear()
+        self.receives.clear()
         self.results.clear()
         self.finished = None
         if getattr(self, 'replica_comm', MPI.COMM_NULL) != MPI.COMM_NULL:
@@ -153,12 +180,11 @@ class LShapedIncumbentSpoke(Spoke):
             command = None
             if self.cylinder_rank == 0:
                 # Control takes precedence, especially expiration/termination.
-                if link.comm.Iprobe(source=0, tag=CONTROL):
-                    command = link.comm.recv(source=0, tag=CONTROL)
-                else:
+                command = link.poll(0, CONTROL)
+                if command is None and (0, CONTROL) not in link.receives:
                     for source in range(link.hub_size, link.replica_base):
-                        if link.comm.Iprobe(source=source, tag=JOB):
-                            candidate = link.comm.recv(source=source, tag=JOB)
+                        candidate = link.poll(source, JOB)
+                        if candidate is not None:
                             if not stopping:
                                 if source in pending:
                                     raise LShapedProtocolError('Multiple queued jobs from one master')
@@ -196,6 +222,12 @@ class LShapedIncumbentSpoke(Spoke):
                 winner = command[1]
                 if winner is not None and winner != retained_id:
                     raise LShapedProtocolError('Final incumbent is not retained on evaluator')
+                # The hub keeps receiving until FINISHED. Drain earlier results
+                # first: different tags may complete out of order, and a final
+                # acknowledgment must not strand an unmatched large result.
+                for request in link.requests:
+                    request.Wait()
+                link.requests.clear()
                 link.send((winner, retained if winner is not None else None),
                           self.cylinder_rank, FINISHED)
                 for request in link.requests:
@@ -247,14 +279,21 @@ class LShapedIncumbentSpoke(Spoke):
         with evaluation_scope(owner, 'startup_wait_and_see', 0, namespace='incumbent_startup'):
             for index in range(rounds):
                 stop = None
-                if self.cylinder_rank == 0:
-                    stop = time.monotonic() >= owner.options.get('_solve_deadline', math.inf)
-                    if link.comm.Iprobe(source=0, tag=CONTROL):
-                        command = link.comm.recv(source=0, tag=CONTROL)
-                        if command != ('stop',):
-                            raise LShapedProtocolError('Unexpected control during evaluator warm-up')
-                        stop = True
-                if self.cylinder_comm.bcast(stop, root=0):
+                while stop is None:
+                    if self.cylinder_rank == 0:
+                        stop = time.monotonic() >= owner.options.get('_solve_deadline', math.inf)
+                        command = link.poll(0, CONTROL)
+                        if command is not None:
+                            if command != ('stop',):
+                                raise LShapedProtocolError('Unexpected control during evaluator warm-up')
+                            stop = True
+                        elif not stop and (0, CONTROL) in link.receives:
+                            # Do not enter another solve while stop is arriving.
+                            stop = None
+                    stop = self.cylinder_comm.bcast(stop, root=0)
+                    if stop is None:
+                        time.sleep(.001)
+                if stop:
                     link.stopping = True
                     break
                 if index >= len(owner.local_scenario_names):

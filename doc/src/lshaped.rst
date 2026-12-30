@@ -102,6 +102,12 @@ candidate evaluations already underway finish, and shutdown drains their
 messages. The ordinary shared-evaluator configuration is unchanged when the
 option is absent.
 
+The private communicator uses matched nonblocking receives, so polling a
+visible message does not wait for its entire payload. This isolates the traffic
+but does not guarantee background MPI progress while a rank is inside a solver;
+that depends on the MPI implementation. Pending transfers resume as ranks
+return to MPI calls, and shutdown completes outstanding transfers.
+
 Python API and explicit masters
 -------------------------------
 
