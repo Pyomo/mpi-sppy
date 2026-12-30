@@ -187,11 +187,16 @@ class TestRun(FilesTestCase):
         self.assertLessEqual(bound, ef + 1e-5 * abs(ef))
         self.assertGreaterEqual(incumbent, ef - 1e-5 * abs(ef))
 
-    def test_unknown_solver_option_is_an_error(self):
+    def test_unknown_solver_option(self):
         self.write_files(FARMER, ["--num-scens", "3"])
-        with self.assertRaisesRegex(AssertionError, "no_such_option"):
-            self.run_farmer(["--max-iterations", "3",
-                             "--lagrangian-solver-options", "no_such_option=1"], np=3)
+        args = ["--max-iterations", "3",
+                "--lagrangian-solver-options", "no_such_option=1"]
+        if "cplex" in SOLVER:  # takes only a few options, and ignores the others
+            out, _, _ = self.run_farmer(args, np=3)
+            self.assertIn("ignores the cplex option 'no_such_option'", out)
+        else:
+            with self.assertRaisesRegex(AssertionError, "no_such_option"):
+                self.run_farmer(args, np=3)
 
 
 class _FakeOpt:

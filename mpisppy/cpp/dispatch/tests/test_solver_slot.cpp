@@ -126,10 +126,16 @@ const std::atomic<bool> neverAbort{false};
 
 #if defined(USE_GUROBI)
 const char* const kTimeLimit = "TimeLimit";
+const char* const kMipGap = "MIPGap";
 #elif defined(USE_HIGHS)
 const char* const kTimeLimit = "time_limit";
+const char* const kMipGap = "mip_rel_gap";
+#elif defined(USE_CPLEX)
+const char* const kTimeLimit = "timelimit";
+const char* const kMipGap = "mip_tolerances_mipgap";
 #else
 const char* const kTimeLimit = "timelimit";
+const char* const kMipGap = "miprelstop";
 #endif
 
 }  // namespace
@@ -195,6 +201,25 @@ TEST(SolverSlot, ATimeLimitStopsASolveWithAValidBound) {
   EXPECT_EQ(r.status, SolveStatus::stopped) << r.message;
   EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(15));
   if (!r.incumbent.empty()) EXPECT_LE(r.bound, r.objective + 1e-6);
+}
+
+// An option that a later set() leaves out holds for a model loaded after it.
+TEST(SolverSlot, AnOptionLeftOutKeepsItsValueInAReloadedModel) {
+  auto options = std::make_shared<SolverOptions>();
+  options->set({{kTimeLimit, "1"}, {kMipGap, "0.5"}});
+  options->set({{kMipGap, "0.0001"}});
+  // asserted first: without its time limit the solve below could take hours
+  const std::map<std::string, std::string> both = {{kTimeLimit, "1"}, {kMipGap, "0.0001"}};
+  ASSERT_EQ(options->values(), both);
+
+  Files files("s0");
+  files.marketSplit(5, 40);
+  auto slot = SolverBackend(options).makeSlot();
+  slot->load(files.prefix(), "s0");
+  EXPECT_EQ(slot->solve(input(2), neverAbort).status, SolveStatus::stopped);
+  options->set({{kMipGap, "0.001"}});
+  slot->load(files.prefix(), "s0");
+  EXPECT_EQ(slot->solve(input(2), neverAbort).status, SolveStatus::stopped);
 }
 
 TEST(SolverSlot, MaximizationIsRefused) {

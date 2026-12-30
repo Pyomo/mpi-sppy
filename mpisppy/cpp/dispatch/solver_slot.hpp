@@ -30,7 +30,10 @@ extern const char* const solverName;  // "gurobi", "cplex", "xpress" or "highs"
 // loaded model takes a change at its next solve.
 class SolverOptions {
 public:
+  // An option set before and left out now keeps its value, as it does in the
+  // models already loaded.
   void set(std::map<std::string, std::string> values) {
+    values.merge(values_);  // adds only the names that values does not have
     values_ = std::move(values);
     ++version_;
   }
