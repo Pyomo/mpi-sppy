@@ -389,6 +389,33 @@ class TestNeighborhood(unittest.TestCase):
 
 
 class TestRelaxationNeighborhood(unittest.TestCase):
+    def test_bootstrap_reference_is_stable_until_lp_refresh(self):
+        for restart in ('new_reference', 'changed_neighborhood'):
+            for strategy in ('rens', 'rens_then_rins'):
+                with self.subTest(restart=restart, strategy=strategy):
+                    owner = self.owner(incumbent_evaluator=True,
+                        neighborhood_strategy=strategy, neighborhood_lp_restart=restart)
+                    self.assertIsNotNone(owner.solve_neighborhood(None, None, 1))
+                    initial_id = owner._bootstrap_lp_id
+                    stats = owner.lshaped_diagnostics['neighborhood']
+                    for candidate_id in range(2, 7):
+                        owner._restart_neighborhood = True  # No new recourse cuts.
+                        self.assertIsNone(owner.solve_neighborhood(None, None, candidate_id))
+                    self.assertTrue(owner.neighborhood_exhausted)
+                    self.assertEqual((stats['lp_refreshes'], stats['solves'], stats['duplicates']), (1, 1, 0))
+                    self.assertEqual(owner._bootstrap_lp_id, initial_id)
+                    # A changed recourse model must still permit a fresh search.
+                    owner.apply_cut_update((CutRecord('bootstrap-feedback', 'low', 1, 1.,
+                                                     ('ROOT:0',), (-1.,), ()),))
+                    self.assertIsNotNone(owner.solve_neighborhood(None, None, 7))
+                    self.assertNotEqual(owner._bootstrap_lp_id, initial_id)
+                    self.assertEqual((stats['lp_refreshes'], stats['solves']), (2, 2))
+                    # A real main LP reference supersedes the synthetic point.
+                    point = MasterCandidate(8, (2.5,), (0., 0.), phase='lp')
+                    owner.accept_reference(point, None)
+                    self.assertIsNotNone(owner.solve_neighborhood(point, None, 9))
+                    self.assertEqual(owner._lp_reference_id, 8)
+
     def owner(self, solver='highs', **options):
         ctx = context()
         settings = dict(root_solver=solver, neighborhood_strategy='rens_rins',

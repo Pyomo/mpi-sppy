@@ -65,6 +65,7 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
         self._last_neighborhood_candidate = None
         self._infeasible_neighborhoods = set()
         self._lp_version = 0
+        self._bootstrap_lp_id = None
         self._rens_version = self._rins_version = None
         self._lp_dirty = True
         self._feedback_rounds = 0
@@ -261,6 +262,9 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
             stats['lp_refresh_seconds'] += time.monotonic()-started
         self._lp_reference_kind = 'secondary'
         self._lp_version += 1
+        # Adopting this LP as a bootstrap reference can advance _lp_version.
+        # Its identity changes only when we actually solve another LP.
+        self._bootstrap_lp_id = -self._lp_version
         self._tried_neighborhoods.clear()
         self._lp_dirty = False
         self._feedback_rounds = 0
@@ -381,7 +385,7 @@ class LShapedNeighborhoodModel(LShapedMasterBase):
                 if not self._refresh_lp(None):
                     return None
             point = SimpleNamespace(phase='lp', values=self._lp_reference,
-                                    candidate_id=-self._lp_version)
+                                    candidate_id=self._bootstrap_lp_id)
         use_incumbent = incumbent is not None and not lp_mode
         bounds = self._relaxation_bounds(point, incumbent, lp_mode) if relaxation else None
         if relaxation and bounds is None:
