@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 from mpisppy import MPI
 from mpisppy.cylinders.lshaped_incumbent import (
-    CONTROL, FINISHED, JOB, RESULT, IncumbentEvaluationLink, LShapedIncumbentSpoke,
+    CONTROL, FINISHED, JOB, RESULT, RECEIPT, IncumbentEvaluationLink, LShapedIncumbentSpoke,
 )
 from mpisppy.utils.lshaped.evaluation import EvaluationContextState
 
@@ -36,6 +36,57 @@ def empty_spoke(link):
 
 
 class TestIncumbentPolling(unittest.TestCase):
+    def test_finish_waits_for_certificate_watermark_and_consumption(self):
+        comm = SimpleNamespace(rank=0)
+        cylinder = SimpleNamespace(allreduce=lambda value, op: value)
+        link = IncumbentEvaluationLink(comm, 1, 1)
+        link.finishing = True
+        link.finished = ('finished', 7)
+        self.assertFalse(link.finish(cylinder))
+        link.last_certificate_id = 7
+        link.certificates.append('not yet consumed')
+        self.assertFalse(link.finish(cylinder))
+        link.certificates.clear()
+        self.assertTrue(link.finish(cylinder))
+
+    def test_stopped_worker_acknowledges_discarded_job(self):
+        comm = Mock(spec=['improbe', 'isend'])
+        comm.improbe.return_value = None
+        link = IncumbentEvaluationLink(comm, 1, 1)
+        link.stopping = True
+        spoke = empty_spoke(link)
+        job, _ = matched_request((True, SimpleNamespace(candidate_id=5)))
+        finish, _ = matched_request((True, ('finish',)))
+        comm.improbe.side_effect = [None, job, finish]
+        LShapedIncumbentSpoke.main(spoke)
+        values = [(call.args[0], call.kwargs) for call in comm.isend.call_args_list]
+        self.assertEqual(values, [((5, None), dict(dest=1, tag=RECEIPT)),
+                                  (('finished', None), dict(dest=0, tag=FINISHED))])
+
+    def test_receipt_retains_saved_master_without_changing_loaded_point(self):
+        from mpisppy.opt.lshaped_models import LShapedMasterBase
+        from mpisppy.tests.test_lshaped_driver import master, MasterValidationCache
+        from mpisppy.cylinders.lshaped_incumbent import IncumbentCertificate
+        from mpisppy.utils.lshaped.protocol import MasterCandidate
+        model, descriptor = master()
+        owner = SimpleNamespace(validation_cache=MasterValidationCache(descriptor),
+                                descriptor=descriptor,
+                                context=SimpleNamespace(aggregate_recourse_costs=lambda costs: ()))
+        owner.retain_replica_incumbent = lambda certificate, snapshot: (
+            LShapedMasterBase.retain_replica_incumbent(owner, certificate, snapshot))
+        comm = Mock(spec=['isend', 'improbe'])
+        comm.isend.return_value.Test.return_value = True
+        link = IncumbentEvaluationLink(comm, 1, 1)
+        candidate = MasterCandidate(1, (2.,), (), phase='incumbent', master_cost=2.)
+        link.submit(candidate, owner)
+        model.x.set_value(3)  # A prefetched master solve has replaced the live primal.
+        receipt, _ = matched_request((True, (1, IncumbentCertificate(candidate, 2., ()))))
+        comm.improbe.return_value = receipt
+        self.assertFalse(link.progress_master(owner))
+        self.assertEqual(model.x.value, 3)
+        self.assertEqual(dict(owner._replica_master_solution[1])['x'], 2.)
+        self.assertIsNone(link.pending_snapshot)
+
     def test_stop_is_sent_once_directly_to_every_replica(self):
         comm = Mock(spec=['rank', 'isend'])
         comm.rank = 0
@@ -134,7 +185,7 @@ class TestIncumbentPolling(unittest.TestCase):
         result, request = matched_request((False, None), (True, (7, ('cuts',), 1.5)))
         comm = Mock(spec=['improbe', 'rank'])
         comm.rank = 0
-        comm.improbe.side_effect = [result, None, None, None]
+        comm.improbe.side_effect = [result, None, None, None, None, None]
         link = IncumbentEvaluationLink(comm, 1, 1)
         link.progress()
         self.assertEqual(link.results, {})
@@ -176,7 +227,7 @@ class TestIncumbentPolling(unittest.TestCase):
                 request.wait.assert_not_called()
 
     def test_leader_announces_stop_consumed_during_warmup(self):
-        finish, _ = matched_request((True, ('finish', None)))
+        finish, _ = matched_request((True, ('finish',)))
         comm = Mock(spec=['improbe', 'isend'])
         comm.improbe.return_value = finish
         link = IncumbentEvaluationLink(comm, 2, 1)
@@ -184,7 +235,7 @@ class TestIncumbentPolling(unittest.TestCase):
         spoke = empty_spoke(link)
         LShapedIncumbentSpoke.main(spoke)
         self.assertEqual([call.args[0] for call in spoke.cylinder_comm.bcast.call_args_list],
-                         [('stop',), ('finish', None)])
+                         [('stop',), ('finish',)])
         comm.improbe.assert_called_once_with(source=0, tag=CONTROL)
 
     def test_worker_drains_its_stop_before_following_finish(self):
@@ -194,7 +245,7 @@ class TestIncumbentPolling(unittest.TestCase):
         link = IncumbentEvaluationLink(comm, 2, 1)
         spoke = empty_spoke(link)
         spoke.cylinder_rank = 1
-        spoke.cylinder_comm.bcast.side_effect = [('stop',), ('finish', None)]
+        spoke.cylinder_comm.bcast.side_effect = [('stop',), ('finish',)]
         LShapedIncumbentSpoke.main(spoke)
         self.assertTrue(link.stop_received)
         self.assertEqual(request.test.call_count, 2)
@@ -205,7 +256,7 @@ class TestIncumbentPolling(unittest.TestCase):
         result_send = Mock(spec=['Wait', 'Test'])
         result_send.Test.return_value = False
         final_send = Mock(spec=['Wait'])
-        control, _ = matched_request((False, None), (True, ('finish', None)))
+        control, _ = matched_request((False, None), (True, ('finish',)))
         comm = Mock(spec=['improbe', 'isend'])
         comm.improbe.return_value = control
         link = IncumbentEvaluationLink(comm, 1, 1)
@@ -213,7 +264,7 @@ class TestIncumbentPolling(unittest.TestCase):
 
         def send(value, dest, tag):
             result_send.Wait.assert_called_once_with()
-            self.assertEqual((value, dest, tag), ((None, None), 0, FINISHED))
+            self.assertEqual((value, dest, tag), (('finished', None), 0, FINISHED))
             return final_send
 
         comm.isend.side_effect = send
@@ -270,12 +321,12 @@ class TestIncumbentTransportMPI(unittest.TestCase):
             LShapedIncumbentSpoke.main(empty_spoke(link))
         elif comm.rank == 0:
             # Termination can race with multiple large, discarded results.
-            link.send(('finish', None), 2, CONTROL)
+            link.send(('finish',), 2, CONTROL)
 
             def finished():
                 link.progress()
                 return link.finished
 
-            self.assertEqual(until(finished), (None, None))
+            self.assertEqual(until(finished), ('finished', None))
         # close also completes any result already matched when FINISHED arrived.
         link.close()

@@ -23,6 +23,15 @@ import numpy as np
 
 from mpisppy.utils.lshaped.data import EvaluationStatus
 
+
+@dataclass(frozen=True)
+class ScenarioCertificate:
+    scenario_id: str
+    candidate_id: int
+    status: EvaluationStatus
+    objective: float | None
+
+
 SCHEMA_VERSION = 18
 MAX_EXACT_ID = 2**53 - 1
 # version, fingerprint (four 32-bit words), sequence, chunk, count, total size,

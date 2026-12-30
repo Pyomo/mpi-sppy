@@ -53,9 +53,9 @@ class LShapedResult:
         standard model-based solution cache. Ranks without scenarios return {}.
         """
         owner = self.wheel.spcomm.opt
-        if owner.options.get('_incumbent_evaluation_replica', False):
+        if not getattr(owner, '_owns_final_solution', True):
             return {}
-        if self.wheel.strata_rank == 0:
+        if self.wheel.strata_rank == 0 or owner.options.get('_incumbent_evaluation_replica', False):
             return owner.best_scenario_solutions
         local = {}
         if owner.best_master_solution is not None:

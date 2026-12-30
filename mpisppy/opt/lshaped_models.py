@@ -175,6 +175,8 @@ class LShapedMasterBase(_ModelOwner):
             use_start=self.options.get('incumbent_mip_start', DEFAULTS['incumbent_mip_start']))
 
     def retain_incumbent(self, candidate, statuses, result):
+        if self.options.get('_incumbent_evaluation_link') is not None and candidate.phase == 'incumbent':
+            return  # The evaluator's receipt owns this snapshot, independently of hub feedback.
         if result['incumbent_id'] != candidate.candidate_id:
             return
         costs = {status['scenario_id']: status['objective'] for status in statuses}
@@ -187,8 +189,20 @@ class LShapedMasterBase(_ModelOwner):
             ((self.validation_cache.by_cuid[name], value) for name, value in self.best_master_solution),
             use_start=self.options.get('incumbent_mip_start', DEFAULTS['incumbent_mip_start']))
 
+    def retain_replica_incumbent(self, certificate, snapshot):
+        """Save the producing master's values without restoring its live model."""
+        if snapshot is None:
+            raise RuntimeError('Certified incumbent has no producing-master snapshot')
+        costs = {r.scenario_id: r.objective for r in certificate.scenarios}
+        etas = self.context.aggregate_recourse_costs(costs)
+        eta_values = {str(ComponentUID(variable)): value
+                      for variable, value in zip(self.descriptor.eta_variables.values(), etas)}
+        snapshot = tuple((name, eta_values.get(name, value)) for name, value in snapshot)
+        self._replica_master_solution = certificate.candidate.candidate_id, snapshot
+
     def solution_writer_for(self, winner_index):
-        return self if winner_index == 0 and self.context.embedded_scenarios else None
+        owns = getattr(self, '_owns_final_solution', winner_index == 0)
+        return self if owns and self.context.embedded_scenarios else None
 
     def load_best_solution(self):
         if getattr(self, 'best_master_solution', None) is None:
@@ -237,7 +251,7 @@ class LShapedMasterBase(_ModelOwner):
     def finalize_solution(self):
         link = self.options.get('_incumbent_evaluation_link')
         if link is not None:
-            link.close()
+            link.finalize_owner(self)
         self.load_best_solution()
         if (self.scenario_denouement is not None
                 and getattr(self, 'best_master_solution', None) is not None):
@@ -579,7 +593,7 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
     def best_scenario_solutions(self):
         """Named convenience exports are materialized only when requested."""
         if (getattr(self, 'best_solution_obj_val', None) is None
-                or getattr(self, '_pending_replica_solution', False)):
+                or not getattr(self, '_owns_final_solution', True)):
             return {}
         if self._snapshot_names is None:
             self._snapshot_names = {name: tuple(str(ComponentUID(v)) for v in variables)
@@ -593,7 +607,7 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
     def load_best_solution(self):
         # SPBase's empty local loop alone cannot establish global certification.
         if (getattr(self, 'best_solution_obj_val', None) is None
-                or getattr(self, '_pending_replica_solution', False)):
+                or not getattr(self, '_owns_final_solution', True)):
             return False
         loaded = super().load_best_solution()
         if loaded:
@@ -611,7 +625,8 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
         return loaded
 
     def solution_writer_for(self, winner_index):
-        return self if winner_index == 0 and not self.options.get('_incumbent_evaluation_replica', False) else None
+        index = self.spcomm.strata_rank if self.options.get('_incumbent_evaluation_link') is not None else 0
+        return self if winner_index == index else None
 
     def prepare_solution_write(self, method):
         if not self.load_best_solution():
@@ -620,9 +635,7 @@ class LShapedEvaluatorModel(SPOpt, _ModelOwner):
     def finalize_solution(self):
         link = self.options.get('_incumbent_evaluation_link')
         if link is not None:
-            link.close()
-        if self.options.get('_incumbent_evaluation_replica', False):
-            return
+            link.finalize_owner(self)
         if not self.load_best_solution():
             return
         from mpisppy.utils.lshaped.solution import restore_application_model

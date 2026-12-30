@@ -19,6 +19,7 @@ from pyomo.core.base.componentuid import ComponentUID
 from pyomo.repn.standard_repn import generate_standard_repn
 
 from mpisppy import MPI, global_toc
+from mpisppy.cylinders.lshaped_incumbent import LShapedIncumbentSpoke
 from mpisppy.cylinders.spwindow import Field
 from mpisppy.utils import sputils
 from mpisppy.utils.lshaped.admission import retain_anchor
@@ -33,6 +34,7 @@ from mpisppy.utils.lshaped.interior import ReferenceWarmup
 from mpisppy.utils.lshaped.protocol import (
     LShapedProtocolError,
     MasterCandidate,
+    ScenarioCertificate,
     exact_id,
 )
 from mpisppy.utils.lshaped.reference_refresh import ReferenceRefresh
@@ -650,7 +652,9 @@ def master_driver(master):
                     latest_bound = owner.published_bound(following, latest_bound)
             # Stops caused by wall time need not wait for a complete evaluation.
             if (decision is not None and decision["kind"] == "stop" and evaluation is None
-                    and decision["result"]["incumbent_id"] != candidate_id):
+                    and (decision["result"]["incumbent_id"] != candidate_id
+                         or (candidate.phase == 'incumbent'
+                             and options.get('_incumbent_evaluation_link') is not None))):
                 _finish_master(master, decision, latest_bound, hub_drained=hub_drained)
                 return
             if evaluation is None or decision is None:
@@ -735,6 +739,7 @@ class Coordinator:
         self.lp_switch_reason = None
         self.upper = None
         self.incumbent_id = None
+        self.incumbent_owner = 0
         self.anchor_version = 0
         self.incumbent_source = None
         self.values = None
@@ -913,11 +918,18 @@ class Coordinator:
             objective = candidate.master_cost + sum(r.objective for r in results)
             if not math.isfinite(objective):
                 raise LShapedProtocolError("Nonfinite incumbent objective")
-            if self.upper is None or objective < self.upper:
-                self.upper, self.values = objective, candidate.values
-                self.incumbent_id = candidate.candidate_id
-                self.anchor_version += 1
-                self.incumbent_source = candidate.source
+            self.accept_incumbent(candidate, objective)
+
+    def accept_incumbent(self, candidate, objective, owner_index=0):
+        """Record an already certified incumbent and its solution owner."""
+        if self.upper is not None and objective >= self.upper:
+            return False
+        self.upper, self.values = objective, candidate.values
+        self.incumbent_id = candidate.candidate_id
+        self.incumbent_owner = owner_index
+        self.anchor_version += 1
+        self.incumbent_source = candidate.source
+        return True
 
     def conclude(self, candidate, expired=False, violated=False):
         self.retry_master_gap = False
@@ -955,14 +967,6 @@ class Coordinator:
                     incumbent_id=self.incumbent_id, anchor_version=self.anchor_version,
                     incumbent_source=self.incumbent_source,
                     first_stage=None if self.values is None or not include_first_stage else list(self.values))
-
-
-@dataclass(frozen=True)
-class ScenarioCertificate:
-    scenario_id: str
-    candidate_id: int
-    status: object
-    objective: float | None
 
 
 def _report_evaluation(hub, coordinator, candidate, results, cut_counts, worker_times):
@@ -1045,6 +1049,19 @@ def hub_driver(hub):
         # ranks agree on a complete candidate before entering any solve.
         if incumbent_evaluator is not None:
             incumbent_evaluator.progress()
+            for certificate in incumbent_evaluator.take_certificates(hub.cylinder_comm):
+                candidate = certificate.candidate
+                if coordinator.accept_incumbent(candidate, certificate.objective,
+                                                 incumbent_evaluator.master_count + 1):
+                    retain_anchor(owner, candidate, certificate.scenarios, coordinator.anchor_version)
+                    costs = {r.scenario_id: r.objective for r in certificate.scenarios}
+                    incumbent = replace(candidate, outer_bound=None, phase='incumbent',
+                        eta_values=owner.context.aggregate_recourse_costs(costs),
+                        screening_values=(), screening_eta_values=())
+                    references = [True] * len(channels)
+                    _publish_bounds(hub, coordinator)
+                    if coordinator.gap_met():
+                        coordinator.termination = 'optimal'
         for i, channel in enumerate(channels):
             recipient(i)
             candidate = channel.receive_candidate()
@@ -1164,7 +1181,10 @@ def hub_driver(hub):
             else:
                 results = tuple(r for group in hub.cylinder_comm.allgather(certificates) for r in group)
                 worker_times = None
-            coordinator.certify(candidate, results)
+            if not remote:
+                coordinator.certify(candidate, results)
+            elif any(r.status.value == 'unbounded' for r in results):
+                coordinator.termination = 'unbounded_recourse'
             # By default the centered point certifies the reference. The
             # optional economic stage postpones that gate until its evaluation.
             certified_reference = (candidate.reference_eligible
@@ -1184,28 +1204,16 @@ def hub_driver(hub):
                         owner.context.aggregate_recourse_costs(costs), candidate.source,
                         iteration=owner._lshaped_iteration):
                     references[0] = True
-            if coordinator.incumbent_id == candidate.candidate_id:
+            if not remote and coordinator.incumbent_id == candidate.candidate_id:
                 retain_anchor(owner, candidate, results, coordinator.anchor_version)
                 objective = coordinator.upper if owner.is_minimizing else -coordinator.upper
-                if remote:
-                    owner.best_solution_obj_val = objective
-                    owner._pending_replica_solution = True
-                    for scenario in owner.local_scenarios.values():
-                        scenario._mpisppy_data.best_solution_cache = None
-                        scenario._mpisppy_data.best_solution_inner_bound = None
-                else:
-                    owner._pending_replica_solution = False
-                    owner.update_best_solution_if_improving(objective)
-                    if incumbent_evaluator is not None:
-                        incumbent_evaluator.remote_winner = None
+                owner.update_best_solution_if_improving(objective)
                 costs = {r.scenario_id: r.objective for r in results}
                 incumbent = replace(candidate, outer_bound=None, phase='incumbent',
                     eta_values=owner.context.aggregate_recourse_costs(costs),
                     screening_values=(), screening_eta_values=())
                 if len(channels) > 1:
                     references = [True] * len(channels)
-            if remote:
-                incumbent_evaluator.release(candidate, coordinator.incumbent_id == candidate.candidate_id)
             # Warm-up points seed stabilization only. Heuristic neighborhoods
             # use ordinary master solutions, without the margin restrictions.
             if (not i and candidate.phase not in ('incumbent', 'warmup', 'reference_refresh') and len(channels) > 1
@@ -1335,7 +1343,7 @@ def hub_driver(hub):
         _publish_bounds(hub, coordinator)
         hub.send_boundsout()
         if all(stopped) and all(drained):
-            if incumbent_evaluator is not None and not incumbent_evaluator.finish(owner, hub.cylinder_comm):
+            if incumbent_evaluator is not None and not incumbent_evaluator.finish(hub.cylinder_comm):
                 _pause()
                 continue
             if coordinator.gap_met():
@@ -1353,4 +1361,8 @@ def _publish_bounds(hub, coordinator):
         hub.BestOuterBound = hub.OuterBoundUpdate(sign * coordinator.lower)
     if coordinator.upper is not None:
         char = INCUMBENT_SOURCE_CHARS.get(coordinator.incumbent_source, 'U')
-        hub.BestInnerBound = hub.InnerBoundUpdate(sign * coordinator.upper, char=char)
+        if coordinator.incumbent_owner:
+            hub.BestInnerBound = hub.InnerBoundUpdate(sign * coordinator.upper,
+                cls=LShapedIncumbentSpoke, idx=coordinator.incumbent_owner)
+        else:
+            hub.BestInnerBound = hub.InnerBoundUpdate(sign * coordinator.upper, char=char)

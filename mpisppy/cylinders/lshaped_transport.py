@@ -323,7 +323,7 @@ class LShapedTransportMixin:
         busy, entries, control = self.cylinder_comm.bcast(metadata, root=0)
         link = self.opt.options.get('_incumbent_evaluation_link')
         if link is not None and self.evaluation_receiver is not None:
-            busy = link.progress_sends() or busy
+            busy = link.progress_master(self.opt) or busy
         result = {}
         for field_id, sequence, size in entries:
             field = Field(field_id)
@@ -472,7 +472,7 @@ class MasterSpokeProtocol(LShapedTransportMixin):
         self._last_candidate_id = candidate.candidate_id
         link = self.opt.options.get('_incumbent_evaluation_link')
         if link is not None:
-            link.submit(candidate)
+            link.submit(candidate, self.opt)
 
     def receive_evaluation(self):
         """Return (cuts, statuses) after the complete evaluation reply arrives.

@@ -553,7 +553,8 @@ def neighborhood_driver(master):
                 elif control.get('kind') != 'hub_drained':
                     raise LShapedProtocolError('Unexpected neighborhood coordinator control')
             if (decision is not None and decision['kind'] == 'stop' and evaluation is None
-                    and decision['result']['incumbent_id'] != candidate_id):
+                    and (decision['result']['incumbent_id'] != candidate_id
+                         or owner.options.get('_incumbent_evaluation_link') is not None)):
                 _finish_master(master, decision, hub_drained=hub_drained)
                 return
             if evaluation is None or decision is None:

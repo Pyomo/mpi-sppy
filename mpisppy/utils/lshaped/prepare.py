@@ -500,6 +500,7 @@ def _materialize_incumbent_cylinders(comm, **args):
         owner = LShapedEvaluatorModel(names, context, run_id, create_recourse,
             options=replica_options, mpicomm=replica_comm, local_scenarios=cache,
             extensions=args.get('extensions'), extension_kwargs=args.get('extension_kwargs'))
+        owner.scenario_denouement = args.get('scenario_denouement')
         owner._replica_startup_values = points
         owner._evaluation_context.local_namespace = f'incumbent:local:{replica_comm.rank}'
         link.replica_comm = replica_comm

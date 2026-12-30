@@ -81,24 +81,27 @@ Solver-option layers advance with this cylinder's own candidate evaluations.
 Its ``local_diagnostics['incumbent_evaluator']`` reports the evaluation count,
 recourse solve time, warm-up time, and last retained candidate ID on each rank.
 Extensions run independently on both sets of scenario models, with the same
-evaluation context and solve lifecycle. Each replica must construct the same
-scenario and variable schema; independent row generation is supported, but
-replica-specific variable creation is not supported for final solution transfer.
+evaluation context and solve lifecycle. Scenario metadata and first-stage
+coordinates must match; generated rows and local solution caches remain
+independent.
 
 When a neighborhood master is enabled, it may solve its own unrestricted
 economic LP and start RENS before the first stabilization reference is certified.
 The centered warm-up point is not used as a RENS reference. This early search
 is enabled only with the dedicated evaluator.
 
-The hub remains the sole authority for incumbent certification, global bounds,
-cut admission, aggregation, and delivery. Completed replica evaluations wait
-for the hub to process them; they are not certified from partial scenario
-results. Generated cuts enter the shared hub pools. The replica keeps candidate
-primal snapshots until acceptance is decided and retains the best accepted
-snapshot across later solves. At shutdown, only the final winning replica
-snapshot transfers to the matching hub owners for the standard solution writers.
-During a run, a replica-held primal is not available through the hub's local
-solution cache until this final transfer.
+The evaluator spoke certifies incumbents using complete same-point results from
+all its scenario owners and the producing master's actual cost and eligibility.
+It retains only its best certified scenario solution, independently of hub
+progress. A compact certificate reports the objective and scenario costs to the
+hub and lets the producing master retain matching auxiliary and embedded-scenario
+values. The hub owns global bound comparisons, cut admission, aggregation, and
+delivery; generated cuts still enter its shared pools.
+
+At shutdown, completed in-flight evaluations can improve the final incumbent.
+The winning evaluator cylinder writes its own retained scenario solution; the
+producing master writes any embedded scenarios. Scenario primals are never
+transferred to the hub. Public solution exports include only these winning owners.
 
 Both cylinders stop taking new candidates at the overall deadline. Solves and
 candidate evaluations already underway finish, and shutdown drains their
